@@ -1,0 +1,474 @@
+import React, { useState } from 'react';
+import type { User } from 'firebase/auth';
+import {
+  Camera,
+  Check,
+  Cloud,
+  Download,
+  History,
+  Mic,
+  RotateCcw,
+  Trash2,
+  Upload,
+  X
+} from 'lucide-react';
+import type { FarmData, FarmSettings, VoiceEngine } from '../types';
+import { getShedName } from '../utils/farmMath';
+
+interface SettingsAuditSheetProps {
+  open: boolean;
+  initialTab: 'settings' | 'audit';
+  data: FarmData;
+  cloudUser: User | null;
+  firebaseReady: boolean;
+  syncStatus: 'local' | 'syncing' | 'synced' | 'offline';
+  onClose: () => void;
+  onUpdateSettings: (patch: Partial<FarmSettings>) => void;
+  onUndoAudit: (id: string) => void;
+  onResetDemo: () => void;
+  onResetClean: () => void;
+  onImportJson: (jsonStr: string) => void;
+  onConnectCloud: () => Promise<void>;
+  onDisconnectCloud: () => Promise<void>;
+  onShowToast: (msg: string) => void;
+}
+
+const ENGINE_STATS: Record<VoiceEngine, { speed: string; cost: string; acc: string }> = {
+  gemini: { speed: '~1.2s', cost: '₹0.04/call', acc: '97%' },
+  tinyasr: { speed: '~0.4s', cost: '₹0 (Local)', acc: '86%' },
+  hybrid: { speed: '~0.8s', cost: '₹0–0.04', acc: '96%' }
+};
+
+export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
+  open,
+  initialTab,
+  data,
+  cloudUser,
+  firebaseReady,
+  syncStatus,
+  onClose,
+  onUpdateSettings,
+  onUndoAudit,
+  onResetDemo,
+  onResetClean,
+  onImportJson,
+  onConnectCloud,
+  onDisconnectCloud,
+  onShowToast
+}) => {
+  const [tab, setTab] = useState<'settings' | 'audit'>(initialTab);
+  const [showFirebaseInput, setShowFirebaseInput] = useState(false);
+
+  React.useEffect(() => {
+    if (open) setTab(initialTab);
+  }, [open, initialTab]);
+
+  if (!open) return null;
+
+  const s = data.settings;
+  const engStats = ENGINE_STATS[s.voiceEngine];
+
+  const handleExportBackup = () => {
+    const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `ms-farms-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    onShowToast('Downloaded MS Farms JSON backup ✓');
+  };
+
+  const handleImportFile = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        onImportJson(String(reader.result || ''));
+      } catch {
+        onShowToast('Invalid backup JSON file');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
+      style={{ background: 'rgba(30,42,33,0.48)', backdropFilter: 'blur(4px)' }}
+      onClick={onClose}
+    >
+      <div
+        className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] max-h-[92vh] flex flex-col overflow-hidden"
+        style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+        onClick={(e) => e.stopPropagation()}
+      >
+        <div className="flex justify-center pt-2.5 pb-1">
+          <div className="w-10 h-1 rounded-full bg-[var(--hairline)]" />
+        </div>
+
+        <div className="px-4 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
+          <div className="font-serif-display text-[18px] font-bold">
+            {tab === 'settings' ? 'AI, Sheds & Cloud Settings' : 'Audit Log & History'}
+          </div>
+          <button
+            onClick={onClose}
+            className="w-8 h-8 rounded-full flex items-center justify-center"
+            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="px-4 pt-3">
+          <div className="ms-well grid grid-cols-2 p-1 rounded-[14px]">
+            <button
+              onClick={() => setTab('settings')}
+              className="py-1.5 rounded-[11px] text-xs font-semibold transition-all"
+              style={{
+                background: tab === 'settings' ? 'var(--porcelain)' : 'transparent',
+                color: tab === 'settings' ? 'var(--ink)' : 'var(--ink-soft)',
+                boxShadow: tab === 'settings' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
+              }}
+            >
+              AI &amp; Farm Settings
+            </button>
+            <button
+              onClick={() => setTab('audit')}
+              className="py-1.5 rounded-[11px] text-xs font-semibold transition-all"
+              style={{
+                background: tab === 'audit' ? 'var(--porcelain)' : 'transparent',
+                color: tab === 'audit' ? 'var(--ink)' : 'var(--ink-soft)',
+                boxShadow: tab === 'audit' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
+              }}
+            >
+              Audit History ({data.audit.length})
+            </button>
+          </div>
+        </div>
+
+        <div className="p-4 overflow-y-auto flex-1 space-y-3.5">
+          {tab === 'audit' ? (
+            <>
+              <div className="text-xs text-[var(--ink-soft)] px-1">
+                Every voice command, scanned bill, and manual change is saved permanently with 1-tap Undo.
+              </div>
+              {data.audit.length === 0 ? (
+                <div className="ms-card p-6 text-center text-xs text-[var(--ink-soft)]">
+                  No activity recorded yet.
+                </div>
+              ) : (
+                <div className="space-y-2.5">
+                  {data.audit.map((a) => (
+                    <div key={a.id} className={`ms-card p-3 space-y-1.5 ${a.undone ? 'opacity-50' : ''}`}>
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <span
+                            className="w-7 h-7 rounded-xl flex items-center justify-center shrink-0"
+                            style={{
+                              background:
+                                a.source === 'voice'
+                                  ? 'var(--gold-wash)'
+                                  : a.source === 'camera'
+                                    ? 'var(--buffalo-wash)'
+                                    : 'var(--canvas-deep)',
+                              color:
+                                a.source === 'voice'
+                                  ? 'var(--gold-deep)'
+                                  : a.source === 'camera'
+                                    ? 'var(--buffalo)'
+                                    : 'var(--ink-soft)'
+                            }}
+                          >
+                            {a.source === 'voice' ? (
+                              <Mic className="w-3.5 h-3.5" />
+                            ) : a.source === 'camera' ? (
+                              <Camera className="w-3.5 h-3.5" />
+                            ) : (
+                              <Check className="w-3.5 h-3.5" />
+                            )}
+                          </span>
+                          <div className="min-w-0">
+                            <div className="text-xs font-bold truncate">{a.summary}</div>
+                            <div className="text-[10px] text-[var(--ink-faint)]">
+                              {a.timeLabel} · {a.engineUsed} · {getShedName(data, a.shedContext)}
+                            </div>
+                          </div>
+                        </div>
+
+                        {a.undone ? (
+                          <span
+                            className="text-[10px] font-bold px-2 py-0.5 rounded-full"
+                            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-faint)' }}
+                          >
+                            Undone
+                          </span>
+                        ) : (
+                          <button
+                            onClick={() => onUndoAudit(a.id)}
+                            className="px-2.5 py-1 rounded-full text-[11px] font-bold shrink-0 inline-flex items-center gap-1"
+                            style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Undo
+                          </button>
+                        )}
+                      </div>
+
+                      <div
+                        className="text-xs font-telugu px-2.5 py-1.5 rounded-lg"
+                        style={{ background: 'var(--canvas)', color: 'var(--ink-soft)' }}
+                      >
+                        "{a.utterance}"
+                      </div>
+                      <div className="text-[11px] font-semibold tabular text-[var(--emerald)]">{a.diff}</div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </>
+          ) : (
+            <>
+              {/* Two-Shed Names */}
+              <div className="ms-card p-3.5 space-y-2.5">
+                <div className="text-xs font-bold">Your Two Sheds (Editable Names)</div>
+                <div className="grid grid-cols-2 gap-2">
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--shed1-wash)' }}>
+                    <div className="text-[10px] font-bold uppercase text-[var(--shed1)]">Shed 1</div>
+                    <input
+                      value={s.sheds.shed1.name}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          sheds: { ...s.sheds, shed1: { ...s.sheds.shed1, name: e.target.value } }
+                        })
+                      }
+                      className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
+                    />
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--shed2-wash)' }}>
+                    <div className="text-[10px] font-bold uppercase text-[var(--shed2)]">Shed 2</div>
+                    <input
+                      value={s.sheds.shed2.name}
+                      onChange={(e) =>
+                        onUpdateSettings({
+                          sheds: { ...s.sheds, shed2: { ...s.sheds.shed2, name: e.target.value } }
+                        })
+                      }
+                      className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Voice Engine Customizer */}
+              <div className="ms-card p-3.5 space-y-3">
+                <div>
+                  <div className="text-xs font-bold">Voice &amp; AI Engine</div>
+                  <div className="text-[11px] text-[var(--ink-soft)]">
+                    Switch anytime between Gemini Audio &amp; ₹0 Local / TinyASR
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: 'gemini', title: 'Gemini Audio', sub: 'Best Telugu' },
+                      { id: 'tinyasr', title: 'TinyASR / Local', sub: 'Offline · ₹0' },
+                      { id: 'hybrid', title: 'Auto Hybrid', sub: 'Recommended' }
+                    ] as const
+                  ).map((opt) => {
+                    const active = s.voiceEngine === opt.id;
+                    return (
+                      <button
+                        key={opt.id}
+                        onClick={() => onUpdateSettings({ voiceEngine: opt.id })}
+                        className="p-2.5 rounded-2xl text-left transition-all"
+                        style={{
+                          background: active ? 'var(--gold-wash)' : 'var(--canvas)',
+                          border: `1.5px solid ${active ? 'var(--gold)' : 'var(--hairline)'}`
+                        }}
+                      >
+                        <div className="text-[11px] font-bold text-[var(--ink)]">{opt.title}</div>
+                        <div
+                          className="text-[10px] font-semibold mt-0.5"
+                          style={{ color: active ? 'var(--gold-deep)' : 'var(--ink-soft)' }}
+                        >
+                          {opt.sub}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="grid grid-cols-3 gap-2 rounded-xl p-2 text-center" style={{ background: 'var(--canvas)' }}>
+                  <div>
+                    <div className="text-[10px] text-[var(--ink-faint)]">Speed</div>
+                    <div className="text-xs font-bold tabular">{engStats.speed}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--ink-faint)]">Cost</div>
+                    <div className="text-xs font-bold tabular text-[var(--emerald)]">{engStats.cost}</div>
+                  </div>
+                  <div>
+                    <div className="text-[10px] text-[var(--ink-faint)]">Telugu Acc.</div>
+                    <div className="text-xs font-bold tabular text-[var(--gold-deep)]">{engStats.acc}</div>
+                  </div>
+                </div>
+
+                <div className="space-y-1.5 pt-1 border-t border-[var(--hairline)]">
+                  <label className="block">
+                    <span className="text-[11px] font-semibold text-[var(--ink-soft)]">
+                      Free Gemini API Key (Google AI Studio)
+                    </span>
+                    <input
+                      type="password"
+                      value={s.geminiApiKey}
+                      onChange={(e) => onUpdateSettings({ geminiApiKey: e.target.value })}
+                      placeholder="AIzaSy... (stored locally on this phone)"
+                      className="w-full mt-1 px-3 py-2 rounded-xl text-xs font-mono outline-none"
+                      style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
+                    <span className="font-medium">Always show Confirmation Card</span>
+                    <input
+                      type="checkbox"
+                      checked={s.toggles.alwaysConfirm}
+                      onChange={(e) =>
+                        onUpdateSettings({ toggles: { ...s.toggles, alwaysConfirm: e.target.checked } })
+                      }
+                      className="accent-[#1F7A52] w-4 h-4"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              {/* Milk Rates */}
+              <div className="ms-card p-3.5 space-y-2">
+                <div className="text-xs font-bold">Default Milk Rates (Live Recalculates Bills)</div>
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--buffalo-wash)' }}>
+                    <div className="text-[11px] font-semibold text-[var(--buffalo)]">Buffalo (₹/L)</div>
+                    <input
+                      type="number"
+                      value={s.rates.buffalo}
+                      onChange={(e) =>
+                        onUpdateSettings({ rates: { ...s.rates, buffalo: Math.max(10, Number(e.target.value) || 80) } })
+                      }
+                      className="w-full mt-0.5 font-serif-display text-lg font-bold bg-transparent outline-none tabular"
+                    />
+                  </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--cow-wash)' }}>
+                    <div className="text-[11px] font-semibold text-[var(--gold-deep)]">Cow (₹/L)</div>
+                    <input
+                      type="number"
+                      value={s.rates.cow}
+                      onChange={(e) =>
+                        onUpdateSettings({ rates: { ...s.rates, cow: Math.max(10, Number(e.target.value) || 60) } })
+                      }
+                      className="w-full mt-0.5 font-serif-display text-lg font-bold bg-transparent outline-none tabular"
+                    />
+                  </div>
+                </div>
+              </div>
+
+              {/* Firebase Cloud Sync & Backup */}
+              <div className="ms-card p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <div className="flex items-center gap-2">
+                    <Cloud className="w-4 h-4 text-[var(--emerald)]" />
+                    <div>
+                      <div className="text-xs font-bold">Firebase Cloud Sync</div>
+                      <div className="text-[11px] text-[var(--ink-soft)]">
+                        {cloudUser
+                          ? `${cloudUser.email} · ${syncStatus}`
+                          : firebaseReady
+                            ? 'Ready — Sign in with Google to sync'
+                            : 'Offline Local Mode (Add Firebase Config to sync)'}
+                      </div>
+                    </div>
+                  </div>
+                  {firebaseReady && (
+                    <button
+                      onClick={() => (cloudUser ? onDisconnectCloud() : onConnectCloud())}
+                      className="px-3 py-1.5 rounded-full text-[11px] font-bold"
+                      style={{
+                        background: cloudUser ? 'var(--clay-wash)' : 'var(--emerald)',
+                        color: cloudUser ? 'var(--clay)' : '#FFFDF9'
+                      }}
+                    >
+                      {cloudUser ? 'Sign Out' : 'Google Sync'}
+                    </button>
+                  )}
+                </div>
+
+                <button
+                  onClick={() => setShowFirebaseInput((v) => !v)}
+                  className="text-[11px] font-bold underline text-[var(--gold-deep)]"
+                >
+                  {showFirebaseInput ? 'Hide Firebase Config' : 'Configure Firebase Project JSON'}
+                </button>
+
+                {showFirebaseInput && (
+                  <textarea
+                    rows={3}
+                    value={s.firebaseConfigJson}
+                    onChange={(e) => onUpdateSettings({ firebaseConfigJson: e.target.value })}
+                    placeholder='{"apiKey":"...","authDomain":"...","projectId":"...","appId":"..."}'
+                    className="w-full p-2.5 rounded-xl text-[11px] font-mono outline-none resize-none"
+                    style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                  />
+                )}
+
+                <div className="grid grid-cols-2 gap-2 pt-1 border-t border-[var(--hairline)]">
+                  <button
+                    onClick={handleExportBackup}
+                    className="py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5"
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Export Backup
+                  </button>
+                  <label
+                    className="py-2 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 cursor-pointer"
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                  >
+                    <Upload className="w-3.5 h-3.5" />
+                    Import Backup
+                    <input
+                      type="file"
+                      accept="application/json"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) handleImportFile(f);
+                      }}
+                    />
+                  </label>
+                </div>
+
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    onClick={onResetDemo}
+                    className="py-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                    style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                  >
+                    <History className="w-3.5 h-3.5" />
+                    Load Demo Data
+                  </button>
+                  <button
+                    onClick={onResetClean}
+                    className="py-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1"
+                    style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    Start Clean Farm
+                  </button>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+};

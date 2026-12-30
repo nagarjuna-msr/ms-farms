@@ -1,0 +1,219 @@
+@import "tailwindcss";
+
+:root {
+  --canvas: #F7F2E8;
+  --canvas-deep: #EFE7D7;
+  --porcelain: #FFFDF9;
+  --ink: #1E2A21;
+  --ink-soft: #5A6B5C;
+  --ink-faint: #8F9C90;
+  --gold: #E5A32B;
+  --gold-deep: #B9780E;
+  --gold-wash: #FDF0D6;
+  --emerald: #1F7A52;
+  --emerald-wash: #E2F0E7;
+  --clay: #C0492F;
+  --clay-wash: #FBE8E3;
+  --hairline: #E6DCC8;
+  --buffalo: #4A4458;
+  --buffalo-wash: #EDEBF2;
+  --cow: #C88D1D;
+  --cow-wash: #FCF2DC;
+  --shed1: #1F7A52;
+  --shed1-wash: #E2F0E7;
+  --shed2: #8A5A2B;
+  --shed2-wash: #F7EBDD;
+  --spring: cubic-bezier(0.22, 1, 0.36, 1);
+  --shadow-card: 0 1px 2px rgba(60, 46, 20, 0.05), 0 8px 24px -8px rgba(60, 46, 20, 0.10);
+  --shadow-lift: 0 4px 16px rgba(60, 46, 20, 0.10), 0 18px 36px -12px rgba(60, 46, 20, 0.16);
+  --shadow-orb: 0 8px 24px rgba(217, 142, 18, 0.45), 0 2px 6px rgba(185, 120, 14, 0.3);
+}
+
+* {
+  box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
+}
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background-color: var(--canvas);
+  color: var(--ink);
+  font-family: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Text", system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+  overscroll-behavior-y: contain;
+  overflow-x: clip;
+}
+
+.font-serif-display {
+  font-family: "Fraunces", "New York", "Iowan Old Style", Georgia, serif;
+  font-variation-settings: "SOFT" 24, "opsz" 36;
+  letter-spacing: -0.025em;
+}
+
+.font-telugu {
+  font-family: "Noto Sans Telugu", "Kohinoor Telugu", "Telugu Sangam MN", sans-serif;
+  line-height: 1.6;
+}
+
+.tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Porcelain Card with warm meniscus top highlight */
+.ms-card {
+  background: var(--porcelain);
+  border: 1px solid var(--hairline);
+  border-radius: 20px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), var(--shadow-card);
+}
+
+.ms-well {
+  background: var(--canvas-deep);
+  border: 1px solid rgba(206, 192, 165, 0.65);
+  box-shadow: inset 0 1px 3px rgba(60, 46, 20, 0.08);
+}
+
+/* Subtle scrollbar */
+::-webkit-scrollbar {
+  width: 4px;
+  height: 4px;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(143, 156, 144, 0.35);
+  border-radius: 999px;
+}
+
+/* Center Voice Orb animations */
+@keyframes orbBreathe {
+  0%, 100% { transform: scale(1); }
+  50% { transform: scale(1.038); }
+}
+
+@keyframes milkRipple {
+  0% { transform: scale(1); opacity: 0.55; }
+  100% { transform: scale(1.66); opacity: 0; }
+}
+
+.orb-breathe {
+  animation: orbBreathe 3.2s ease-in-out infinite;
+}
+
+.orb-ripple {
+  animation: milkRipple 2.8s ease-out infinite;
+}
+
+.orb-ripple-delay {
+  animation: milkRipple 2.8s ease-out 1.4s infinite;
+}
+
+/* Live Listening Waveform */
+@keyframes waveBounce {
+  0%, 100% { height: 10px; opacity: 0.72; }
+  50% { height: 30px; opacity: 1; }
+}
+
+.wave-bar {
+  width: 4px;
+  border-radius: 999px;
+  background: #FFFDF9;
+  animation: waveBounce 0.85s ease-in-out infinite;
+}
+.wave-bar:nth-child(2) { animation-delay: 0.12s; }
+.wave-bar:nth-child(3) { animation-delay: 0.24s; }
+.wave-bar:nth-child(4) { animation-delay: 0.36s; }
+.wave-bar:nth-child(5) { animation-delay: 0.18s; }
+
+/* Laser scan shimmer for Camera Bill Scan */
+@keyframes scanSweep {
+  0% { top: 8%; opacity: 0.45; }
+  50% { top: 88%; opacity: 1; }
+  100% { top: 8%; opacity: 0.45; }
+}
+.scan-beam {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 3px;
+  background: linear-gradient(90deg, transparent, #E5A32B, #FFFDF9, #E5A32B, transparent);
+  box-shadow: 0 0 18px 4px rgba(229, 163, 43, 0.7);
+  animation: scanSweep 1.15s ease-in-out infinite;
+}
+
+/* Strikethrough draw for OFF customers */
+.strike-anim {
+  position: relative;
+  display: inline-block;
+}
+.strike-anim::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  top: 52%;
+  height: 1.5px;
+  width: 0%;
+  background: var(--clay);
+  transition: width 240ms var(--spring);
+}
+.is-off .strike-anim::after {
+  width: 100%;
+}
+.is-off {
+  opacity: 0.56;
+  background: rgba(251, 232, 227, 0.42) !important;
+  border-color: rgba(192, 73, 47, 0.26) !important;
+}
+
+/* 3D Flip Cards for Herd */
+.flip-scene {
+  perspective: 960px;
+  height: 204px;
+}
+.flip-card {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  transform-style: preserve-3d;
+  transition: transform 420ms var(--spring);
+}
+.flip-card.flipped {
+  transform: rotateY(180deg);
+}
+.flip-face {
+  position: absolute;
+  inset: 0;
+  backface-visibility: hidden;
+  -webkit-backface-visibility: hidden;
+  border-radius: 20px;
+}
+.flip-back {
+  transform: rotateY(180deg);
+  background: #FAF5EB;
+  border: 1px solid #DFD2B8;
+}
+
+@keyframes fadeUp {
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
+}
+.anim-in {
+  animation: fadeUp 300ms var(--spring) both;
+}
+
+.ai-chip-edit {
+  border-bottom: 1.5px dashed var(--gold-deep);
+  background: var(--gold-wash);
+  color: var(--ink);
+  border-radius: 8px;
+  padding: 2px 7px;
+  font-weight: 600;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}

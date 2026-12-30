@@ -1,0 +1,358 @@
+rules_version = '2';
+
+// ===============================================================
+// Assumed Data Model — MS Farms Single-Owner PWA
+// ===============================================================
+//
+// This security rules file assumes the following Firestore structure:
+//
+// Collection: /users/{userId}/farms/{farmId}
+// Document ID: 'ms-farms-main' (or any valid farm ID matching ^[a-zA-Z0-9_-]{1,64}$)
+// Access Model: Strictly private per authenticated owner (request.auth.uid == userId).
+//               Contains PII (customer names, phones, lanes, payments) and farm config;
+//               no public or cross-user read/write access is ever permitted.
+//               Note: The client writes directly to /users/{userId}/farms/{farmId}
+//               without creating a parent /users/{userId} document.
+//
+// Fields (all 11 top-level fields required; no extraneous fields allowed):
+//   - customers: list (required, max 2000 items) - Customer records (PII)
+//   - deliveryOverrides: map (required, max 5000 keys) - Per-session delivery overrides
+//   - dailyYields: map (required, max 2000 keys) - Daily shed milk yield records
+//   - closedSessions: map (required, max 2000 keys) - Closed morning/evening session flags
+//   - herd: list (required, max 1000 items) - Cattle & vaccination records
+//   - expenses: list (required, max 5000 items) - Farm expense entries
+//   - payments: list (required, max 5000 items) - Customer payment ledger
+//   - audit: list (required, max 200 items) - Undoable activity audit log
+//   - settings: map (required, strict schema) - Farm settings:
+//       - sheds: map (required, keys: 'shed1', 'shed2')
+//           - id: string ('shed1' | 'shed2', immutable identity per key)
+//           - name: string (max 80 chars)
+//           - subtitle: string (max 160 chars)
+//       - rates: map (required, keys: 'buffalo', 'cow')
+//           - buffalo: number (0..10000)
+//           - cow: number (0..10000)
+//       - voiceEngine: string ('gemini' | 'tinyasr' | 'hybrid')
+//       - geminiApiKey: string (max 256 chars)
+//       - tinyAsrModelUrl: string (empty or http(s) URL, max 512 chars)
+//       - toggles: map (required, keys: 'voiceEnabled', 'cameraEnabled', 'alwaysConfirm'; all bool)
+//       - firebaseConfigJson: string (max 4096 chars)
+//   - apiCostToday: number (required, 0..100000) - Daily AI usage cost tracker
+//   - lastUpdatedAt: string (required, ISO 8601 timestamp string, max 40 chars)
+//
+// All other collections and subcollections are denied by default.
+//
+// ===============================================================
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ===============================================================
+    // Helper Functions
+    // ===============================================================
+
+    // Check if the request is authenticated
+    function isAuthenticated() {
+      return request.auth != null;
+    }
+
+    // Check if the authenticated user owns the path scoped by userId
+    function isOwner(userId) {
+      return isAuthenticated() && request.auth.uid == userId;
+    }
+
+    // Verify optional uid field matches authenticated user on create
+    function uidUnchanged() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == request.auth.uid;
+    }
+
+    // Verify optional uid field is not modified on update
+    function uidNotModified() {
+      return !('uid' in request.resource.data) ||
+        request.resource.data.uid == resource.data.uid;
+    }
+
+    // Validate required top-level fields exist
+    function hasRequiredFields(fields) {
+      return request.resource.data.keys().hasAll(fields);
+    }
+
+    // Validate document contains only explicitly allowed top-level fields
+    function hasOnlyAllowedFields(fields) {
+      return request.resource.data.keys().hasOnly(fields);
+    }
+
+    // Validate URL format (must start with https:// or http://)
+    function isValidUrl(url) {
+      return url is string &&
+        (url.matches("^https://.*") || url.matches("^http://.*"));
+    }
+
+    // Validate ISO 8601 date-time string format (YYYY-MM-DDTHH:MM:SS...)
+    function isValidDateString(dateStr) {
+      return dateStr is string &&
+        dateStr.size() <= 40 &&
+        dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$");
+    }
+
+    // Validate a list type and enforce upper bound against DoS
+    function isValidList(listVal, maxSize) {
+      return listVal is list && listVal.size() <= maxSize;
+    }
+
+    // Validate a map type and enforce upper bound on key count against DoS
+    function isValidBoundedMap(mapVal, maxSize) {
+      return mapVal is map && mapVal.size() <= maxSize;
+    }
+
+    // Validate farm document ID ('ms-farms-main' or safe alphanumeric/dash/underscore ID)
+    function isValidFarmId(farmId) {
+      return farmId is string &&
+        farmId.matches("^[a-zA-Z0-9_-]{1,64}$");
+    }
+
+    // ===============================================================
+    // Domain Validators (Applied on BOTH create and update)
+    // ===============================================================
+
+    function isValidShedInfo(shed, expectedId) {
+      return shed is map &&
+        shed.keys().hasAll(['id', 'name', 'subtitle']) &&
+        shed.keys().hasOnly(['id', 'name', 'subtitle']) &&
+        shed.id == expectedId &&
+        shed.name is string && shed.name.size() <= 80 &&
+        shed.subtitle is string && shed.subtitle.size() <= 160;
+    }
+
+    function isValidSettings(settings) {
+      return settings is map &&
+        settings.keys().hasAll([
+          'sheds',
+          'rates',
+          'voiceEngine',
+          'geminiApiKey',
+          'tinyAsrModelUrl',
+          'toggles',
+          'firebaseConfigJson'
+        ]) &&
+        settings.keys().hasOnly([
+          'sheds',
+          'rates',
+          'voiceEngine',
+          'geminiApiKey',
+          'tinyAsrModelUrl',
+          'toggles',
+          'firebaseConfigJson'
+        ]) &&
+        // Sheds configuration
+        settings.sheds is map &&
+        settings.sheds.keys().hasAll(['shed1', 'shed2']) &&
+        settings.sheds.keys().hasOnly(['shed1', 'shed2']) &&
+        isValidShedInfo(settings.sheds.shed1, 'shed1') &&
+        isValidShedInfo(settings.sheds.shed2, 'shed2') &&
+        // Milk rates
+        settings.rates is map &&
+        settings.rates.keys().hasAll(['buffalo', 'cow']) &&
+        settings.rates.keys().hasOnly(['buffalo', 'cow']) &&
+        settings.rates.buffalo is number && settings.rates.buffalo >= 0 && settings.rates.buffalo <= 10000 &&
+        settings.rates.cow is number && settings.rates.cow >= 0 && settings.rates.cow <= 10000 &&
+        // Voice & AI settings
+        settings.voiceEngine is string &&
+        settings.voiceEngine in ['gemini', 'tinyasr', 'hybrid'] &&
+        settings.geminiApiKey is string &&
+        settings.geminiApiKey.size() <= 256 &&
+        settings.tinyAsrModelUrl is string &&
+        settings.tinyAsrModelUrl.size() <= 512 &&
+        (settings.tinyAsrModelUrl == '' || isValidUrl(settings.tinyAsrModelUrl)) &&
+        // Feature toggles
+        settings.toggles is map &&
+        settings.toggles.keys().hasAll(['voiceEnabled', 'cameraEnabled', 'alwaysConfirm']) &&
+        settings.toggles.keys().hasOnly(['voiceEnabled', 'cameraEnabled', 'alwaysConfirm']) &&
+        settings.toggles.voiceEnabled is bool &&
+        settings.toggles.cameraEnabled is bool &&
+        settings.toggles.alwaysConfirm is bool &&
+        // Optional Firebase config JSON string
+        settings.firebaseConfigJson is string &&
+        settings.firebaseConfigJson.size() <= 4096;
+    }
+
+    // Validate the head item of customers array (newest customer is prepended at index 0)
+    function isValidCustomerItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'name', 'phone', 'lane', 'shedId',
+          'milkType', 'morningRegular', 'eveningRegular', 'active'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'name', 'phone', 'lane', 'shedId',
+          'milkType', 'morningRegular', 'eveningRegular', 'customRate', 'active'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+        item.phone is string && item.phone.size() <= 30 &&
+        item.lane is string && item.lane.size() <= 120 &&
+        item.shedId in ['shed1', 'shed2'] &&
+        item.milkType in ['buffalo', 'cow'] &&
+        item.morningRegular is number && item.morningRegular >= 0 && item.morningRegular <= 500 &&
+        item.eveningRegular is number && item.eveningRegular >= 0 && item.eveningRegular <= 500 &&
+        item.active is bool &&
+        (!('customRate' in item) || item.customRate == null ||
+          (item.customRate is number && item.customRate >= 0 && item.customRate <= 10000));
+    }
+
+    // Validate the head item of herd array (newest animal is prepended at index 0)
+    function isValidAnimalItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'dailyYieldL',
+          'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue', 'vaccinations'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'dailyYieldL',
+          'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue', 'vaccinations'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.tag is string && item.tag.size() >= 1 && item.tag.size() <= 40 &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 100 &&
+        item.shedId in ['shed1', 'shed2'] &&
+        item.type in ['Buffalo', 'Cow', 'Calf'] &&
+        item.breed is string && item.breed.size() <= 100 &&
+        item.dailyYieldL is number && item.dailyYieldL >= 0 && item.dailyYieldL <= 200 &&
+        isValidList(item.sparkline, 31) &&
+        item.calvingStatus is string && item.calvingStatus.size() <= 120 &&
+        item.nextVaccineName is string && item.nextVaccineName.size() <= 120 &&
+        item.nextVaccineDue is string && item.nextVaccineDue.size() <= 20 &&
+        isValidList(item.vaccinations, 100);
+    }
+
+    // Validate the head item of expenses array (newest expense is prepended at index 0)
+    function isValidExpenseItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'date', 'shedId', 'category', 'amount', 'note']) &&
+        item.keys().hasOnly(['id', 'date', 'shedId', 'category', 'amount', 'note']) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.date is string && item.date.size() <= 20 &&
+        item.shedId in ['shed1', 'shed2', 'both'] &&
+        item.category in [
+          'Feed (దాణా)',
+          'Green & Dry Fodder',
+          'Vet & Vaccines',
+          'Power & Water',
+          'Misc & Maintenance'
+        ] &&
+        item.amount is number && item.amount >= 0 && item.amount <= 10000000 &&
+        item.note is string && item.note.size() <= 500;
+    }
+
+    // Validate the head item of payments array (newest payment is prepended at index 0)
+    function isValidPaymentItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'customerId', 'month', 'amount', 'date', 'method']) &&
+        item.keys().hasOnly(['id', 'customerId', 'month', 'amount', 'date', 'method', 'note']) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.customerId is string && item.customerId.size() >= 1 && item.customerId.size() <= 80 &&
+        item.month is string && item.month.matches("^\\d{4}-\\d{2}$") &&
+        item.amount is number && item.amount > 0 && item.amount <= 10000000 &&
+        item.date is string && item.date.size() <= 20 &&
+        item.method in ['Cash', 'UPI', 'Other'] &&
+        (!('note' in item) || item.note == null || (item.note is string && item.note.size() <= 300));
+    }
+
+    // Validate the head item of audit array (newest entry is prepended at index 0)
+    function isValidAuditItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'timestamp', 'timeLabel', 'source', 'engineUsed',
+          'shedContext', 'utterance', 'summary', 'diff', 'undone'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'timestamp', 'timeLabel', 'source', 'engineUsed',
+          'shedContext', 'utterance', 'summary', 'diff', 'undone', 'snapshot'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        isValidDateString(item.timestamp) &&
+        item.timeLabel is string && item.timeLabel.size() <= 40 &&
+        item.source in ['voice', 'text', 'camera', 'manual'] &&
+        item.engineUsed is string && item.engineUsed.size() <= 80 &&
+        item.shedContext in ['all', 'shed1', 'shed2'] &&
+        item.utterance is string && item.utterance.size() <= 1000 &&
+        item.summary is string && item.summary.size() <= 500 &&
+        item.diff is string && item.diff.size() <= 1000 &&
+        item.undone is bool &&
+        (!('snapshot' in item) || item.snapshot == null || (
+          item.snapshot is map &&
+          item.snapshot.keys().hasOnly([
+            'deliveryOverrides',
+            'dailyYields',
+            'expensesAddedIds',
+            'animalPrev',
+            'paymentsAddedIds',
+            'closedSessions'
+          ])
+        ));
+    }
+
+    // Master FarmData validator (enforced on BOTH create and update)
+    function isValidFarmDocument(data) {
+      let allowedFields = [
+        'customers',
+        'deliveryOverrides',
+        'dailyYields',
+        'closedSessions',
+        'herd',
+        'expenses',
+        'payments',
+        'audit',
+        'settings',
+        'apiCostToday',
+        'lastUpdatedAt'
+      ];
+      return hasRequiredFields(allowedFields) &&
+        hasOnlyAllowedFields(allowedFields) &&
+        isValidList(data.customers, 2000) &&
+        (data.customers.size() == 0 || isValidCustomerItem(data.customers[0])) &&
+        isValidBoundedMap(data.deliveryOverrides, 5000) &&
+        isValidBoundedMap(data.dailyYields, 2000) &&
+        isValidBoundedMap(data.closedSessions, 2000) &&
+        isValidList(data.herd, 1000) &&
+        (data.herd.size() == 0 || isValidAnimalItem(data.herd[0])) &&
+        isValidList(data.expenses, 5000) &&
+        (data.expenses.size() == 0 || isValidExpenseItem(data.expenses[0])) &&
+        isValidList(data.payments, 5000) &&
+        (data.payments.size() == 0 || isValidPaymentItem(data.payments[0])) &&
+        isValidList(data.audit, 200) &&
+        (data.audit.size() == 0 || isValidAuditItem(data.audit[0])) &&
+        isValidSettings(data.settings) &&
+        data.apiCostToday is number &&
+        data.apiCostToday >= 0 &&
+        data.apiCostToday <= 100000 &&
+        isValidDateString(data.lastUpdatedAt);
+    }
+
+    // ===============================================================
+    // Collection Rules
+    // ===============================================================
+
+    // Private per-owner farm state document (e.g. /users/{uid}/farms/ms-farms-main)
+    match /users/{userId}/farms/{farmId} {
+      allow read: if isOwner(userId) && isValidFarmId(farmId);
+
+      allow create: if isOwner(userId) &&
+        isValidFarmId(farmId) &&
+        uidUnchanged() &&
+        isValidFarmDocument(request.resource.data);
+
+      allow update: if isOwner(userId) &&
+        isValidFarmId(farmId) &&
+        uidNotModified() &&
+        isValidFarmDocument(request.resource.data);
+
+      allow delete: if isOwner(userId) && isValidFarmId(farmId);
+    }
+
+    // Default deny for all other paths and subcollections
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
