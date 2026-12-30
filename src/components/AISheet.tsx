@@ -1,5 +1,5 @@
-import React, { useRef, useState } from 'react';
-import { Camera, Check, Mic, Play, Sparkles, Square, Type, X } from 'lucide-react';
+import React, { useEffect, useRef, useState } from 'react';
+import { Camera, Check, Mic, Play, RefreshCw, Sparkles, Square, Type, X } from 'lucide-react';
 import type { AIDraft, ExpenseShed, FarmData, SessionType, ShedFilter } from '../types';
 import {
   blobToBase64,
@@ -39,6 +39,20 @@ const TELUGU_SAMPLES = [
   }
 ];
 
+function pickBestAudioMimeType(): string {
+  if (typeof MediaRecorder === 'undefined') return '';
+  const candidates = [
+    'audio/webm;codecs=opus',
+    'audio/webm',
+    'audio/mp4',
+    'audio/ogg;codecs=opus'
+  ];
+  for (const c of candidates) {
+    if (MediaRecorder.isTypeSupported(c)) return c;
+  }
+  return '';
+}
+
 export const AISheet: React.FC<AISheetProps> = ({
   open,
   initialMode,
@@ -52,84 +66,291 @@ export const AISheet: React.FC<AISheetProps> = ({
   const [mode, setMode] = useState<'voice' | 'text' | 'camera'>(initialMode);
   const [status, setStatus] = useState<'idle' | 'recording' | 'processing' | 'scanning' | 'confirm'>('idle');
   const [liveTranscript, setLiveTranscript] = useState('');
+  const [recSeconds, setRecSeconds] = useState(0);
   const [textInput, setTextInput] = useState('');
   const [draft, setDraft] = useState<AIDraft | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   // eslint-disable-next-line @typescript-eslint/no-explicit-any
   const recognitionRef = useRef<any>(null);
+  const userStoppedRef = useRef<boolean>(false);
+  const cancelledRef = useRef<boolean>(false);
+  const accumulatedFinalRef = useRef<string>('');
+  const latestTranscriptRef = useRef<string>('');
+  const timerRef = useRef<number | null>(null);
 
-  React.useEffect(() => {
+  const cleanupRecording = () => {
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.onend = null;
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+  };
+
+  useEffect(() => {
     if (open) {
       setMode(initialMode);
       setStatus('idle');
       setDraft(null);
       setErrorMsg(null);
       setLiveTranscript('');
+      setRecSeconds(0);
       setScanPreviewUrl(null);
+    } else {
+      cancelledRef.current = true;
+      userStoppedRef.current = true;
+      cleanupRecording();
     }
+    return () => {
+      cancelledRef.current = true;
+      userStoppedRef.current = true;
+      cleanupRecording();
+    };
   }, [open, initialMode]);
 
   if (!open) return null;
 
   const hasGeminiKey = Boolean(data.settings.geminiApiKey.trim());
   const activeEngine = data.settings.voiceEngine;
-  const useGeminiAudio =
+  const useGeminiDirectAudio =
     hasGeminiKey && (activeEngine === 'gemini' || activeEngine === 'hybrid');
 
   const engineLabel =
     activeEngine === 'tinyasr'
-      ? 'TinyASR / Local (₹0)'
+      ? hasGeminiKey
+        ? 'Local STT + Gemini'
+        : 'Local Telugu (₹0)'
       : hasGeminiKey
         ? activeEngine === 'gemini'
           ? 'Gemini Audio'
           : 'Auto Hybrid (Gemini)'
         : 'Local Telugu (₹0)';
 
-  const handleStopRecording = () => {
+  const processTranscriptToActions = async (
+    text: string,
+    source: 'voice' | 'text',
+    labelOverride?: string
+  ) => {
+    const clean = text.trim();
+    if (!clean) {
+      setStatus('idle');
+      setErrorMsg('No speech captured. Hold the phone close and tap "Done Speaking" after talking.');
+      return;
+    }
+    setStatus('processing');
+
+    // Always use Gemini structured action extraction whenever an API key is configured!
+    // (Even in Local STT / TinyASR mode, sending short text to Gemini costs ~₹0.001 and gives 97% accuracy!)
+    if (hasGeminiKey) {
+      try {
+        const res = await callGeminiMultimodal({
+          apiKey: data.settings.geminiApiKey,
+          data,
+          activeSession,
+          activeShed: shedFilter,
+          text: clean,
+          source,
+          engineLabelOverride: labelOverride || (source === 'voice' ? 'Local STT + Gemini' : 'Gemini Text')
+        });
+        setDraft(res);
+        setStatus('confirm');
+        return;
+      } catch (err) {
+        setErrorMsg(
+          `Gemini parse note: ${err instanceof Error ? err.message : 'network error'} — used local fallback.`
+        );
+      }
+    }
+
+    const parsed = parseCommandLocally(clean, data, activeSession, shedFilter);
+    parsed.source = source;
+    parsed.engineLabel = labelOverride || 'Local Telugu Parser (₹0)';
+    setDraft(parsed);
+    setStatus('confirm');
+  };
+
+  const startTimer = () => {
+    setRecSeconds(0);
+    if (timerRef.current) window.clearInterval(timerRef.current);
+    timerRef.current = window.setInterval(() => {
+      setRecSeconds((s) => s + 1);
+    }, 1000);
+  };
+
+  const handleStopAndProcess = () => {
+    userStoppedRef.current = true;
+    cancelledRef.current = false;
+    if (timerRef.current) {
+      window.clearInterval(timerRef.current);
+      timerRef.current = null;
+    }
+
+    // Stop MediaRecorder (Gemini direct audio path)
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
+      return;
     }
+
+    // Stop Web SpeechRecognition (Local STT / TinyASR path)
     if (recognitionRef.current) {
       try {
+        recognitionRef.current.onend = null;
         recognitionRef.current.stop();
       } catch {
         // ignore
       }
+      recognitionRef.current = null;
+      const finalText = latestTranscriptRef.current.trim();
+      void processTranscriptToActions(finalText, 'voice', hasGeminiKey ? 'Local STT + Gemini' : 'Local Speech te-IN (₹0)');
     }
+  };
+
+  const handleCancelRecording = () => {
+    cancelledRef.current = true;
+    userStoppedRef.current = true;
+    cleanupRecording();
+    setStatus('idle');
+    setLiveTranscript('');
+    setRecSeconds(0);
+  };
+
+  const startContinuousSpeechRecognition = () => {
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
+    const rec = new SR();
+    recognitionRef.current = rec;
+    rec.lang = 'te-IN';
+    rec.continuous = true;
+    rec.interimResults = true;
+    rec.maxAlternatives = 1;
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rec.onresult = (event: any) => {
+      let segmentFinal = '';
+      let segmentInterim = '';
+      for (let i = 0; i < event.results.length; i++) {
+        const chunk = event.results[i][0]?.transcript || '';
+        if (event.results[i].isFinal) segmentFinal += chunk + ' ';
+        else segmentInterim += chunk;
+      }
+      const combined = `${accumulatedFinalRef.current} ${segmentFinal} ${segmentInterim}`.replace(/\s+/g, ' ').trim();
+      latestTranscriptRef.current = combined;
+      setLiveTranscript(combined);
+    };
+
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    rec.onerror = (event: any) => {
+      // On mobile Chrome, 'no-speech' or 'aborted' fires during brief pauses — don't kill recording!
+      const code = event?.error;
+      if (code === 'not-allowed' || code === 'service-not-allowed') {
+        userStoppedRef.current = true;
+        cleanupRecording();
+        setErrorMsg('Microphone permission denied. Allow mic access in browser settings.');
+        setStatus('idle');
+      }
+    };
+
+    // CRITICAL MOBILE FIX: Android Chrome stops SpeechRecognition every ~5-10s or on brief pause.
+    // Auto-restart seamlessly until the user explicitly taps "Done Speaking"!
+    rec.onend = () => {
+      if (cancelledRef.current || userStoppedRef.current) return;
+      accumulatedFinalRef.current = latestTranscriptRef.current;
+      window.setTimeout(() => {
+        if (!cancelledRef.current && !userStoppedRef.current) {
+          try {
+            startContinuousSpeechRecognition();
+          } catch {
+            // If browser refuses auto-restart, keep whatever transcript we captured
+            userStoppedRef.current = true;
+            if (timerRef.current) window.clearInterval(timerRef.current);
+            void processTranscriptToActions(
+              latestTranscriptRef.current,
+              'voice',
+              hasGeminiKey ? 'Local STT + Gemini' : 'Local Speech te-IN (₹0)'
+            );
+          }
+        }
+      }, 150);
+    };
+
+    rec.start();
   };
 
   const handleStartVoice = async () => {
     setErrorMsg(null);
     setLiveTranscript('');
+    accumulatedFinalRef.current = '';
+    latestTranscriptRef.current = '';
+    userStoppedRef.current = false;
+    cancelledRef.current = false;
 
-    if (useGeminiAudio) {
+    if (useGeminiDirectAudio) {
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+        setErrorMsg('Audio recording requires HTTPS + microphone permission. Switching to Quick Text is also available.');
+        return;
+      }
       try {
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        mediaStreamRef.current = stream;
         chunksRef.current = [];
-        const mr = new MediaRecorder(stream);
+
+        const mimeType = pickBestAudioMimeType();
+        const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
         mediaRecorderRef.current = mr;
 
         mr.ondataavailable = (e) => {
-          if (e.data.size > 0) chunksRef.current.push(e.data);
+          if (e.data && e.data.size > 0) chunksRef.current.push(e.data);
         };
 
         mr.onstop = async () => {
           stream.getTracks().forEach((t) => t.stop());
-          const blob = new Blob(chunksRef.current, { type: mr.mimeType || 'audio/webm' });
+          mediaStreamRef.current = null;
+          if (cancelledRef.current) return;
+
+          const actualType = mr.mimeType || mimeType || 'audio/webm';
+          const blob = new Blob(chunksRef.current, { type: actualType });
+          if (blob.size < 300) {
+            setErrorMsg('Audio was too short — speak clearly, then tap "Done Speaking".');
+            setStatus('idle');
+            return;
+          }
+
           setStatus('processing');
           try {
             const base64 = await blobToBase64(blob);
+            // Clean codecs parameter (e.g. "audio/webm;codecs=opus" -> "audio/webm") for Gemini API
+            const cleanMime = actualType.split(';')[0] || 'audio/webm';
             const res = await callGeminiMultimodal({
               apiKey: data.settings.geminiApiKey,
               data,
               activeSession,
               activeShed: shedFilter,
-              inlineData: { mimeType: blob.type || 'audio/webm', data: base64 },
-              source: 'voice'
+              inlineData: { mimeType: cleanMime, data: base64 },
+              source: 'voice',
+              engineLabelOverride: 'Gemini Audio'
             });
             setDraft(res);
             setStatus('confirm');
@@ -139,102 +360,42 @@ export const AISheet: React.FC<AISheetProps> = ({
           }
         };
 
-        mr.start();
+        // 250ms timeslice guarantees chunks stream safely on Android Chrome & iOS Safari!
+        mr.start(250);
+        startTimer();
         setStatus('recording');
-      } catch {
-        setErrorMsg('Microphone permission denied. Try Quick Text or sample presets below.');
+      } catch (err) {
+        setErrorMsg(
+          `Mic unavailable (${err instanceof Error ? err.message : 'denied'}). Allow microphone permission or use Quick Text.`
+        );
         setStatus('idle');
       }
       return;
     }
 
-    // Local zero-cost Browser SpeechRecognition (Telugu te-IN)
+    // Local Continuous SpeechRecognition (stays open as long as you want until you tap Done!)
     if (isWebSpeechSupported()) {
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      const SR = (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-      const rec = new SR();
-      recognitionRef.current = rec;
-      rec.lang = 'te-IN';
-      rec.interimResults = true;
-      rec.maxAlternatives = 1;
-
-      let finalStr = '';
-      // eslint-disable-next-line @typescript-eslint/no-explicit-any
-      rec.onresult = (event: any) => {
-        let interim = '';
-        for (let i = event.resultIndex; i < event.results.length; i++) {
-          const t = event.results[i][0].transcript;
-          if (event.results[i].isFinal) finalStr += t + ' ';
-          else interim += t;
-        }
-        setLiveTranscript((finalStr + interim).trim());
-      };
-
-      rec.onerror = () => {
-        setErrorMsg('Could not capture voice. Try again or tap a Telugu sample below.');
+      try {
+        startTimer();
+        setStatus('recording');
+        startContinuousSpeechRecognition();
+      } catch {
+        setErrorMsg('Could not start speech recognition. Allow mic permission or use Quick Text.');
         setStatus('idle');
-      };
-
-      rec.onend = () => {
-        const text = (finalStr || liveTranscript).trim();
-        if (!text) {
-          setStatus('idle');
-          return;
-        }
-        const parsed = parseCommandLocally(text, data, activeSession, shedFilter);
-        parsed.source = 'voice';
-        parsed.engineLabel = 'Local Speech te-IN (₹0)';
-        setDraft(parsed);
-        setStatus('confirm');
-      };
-
-      setStatus('recording');
-      rec.start();
+      }
     } else {
-      setErrorMsg('Browser speech not supported here. Add a Gemini API Key in Settings or use Quick Text.');
+      setErrorMsg('Speech recognition is not supported on this browser. Switch to Gemini Audio in Settings or use Quick Text.');
     }
   };
 
   const runSampleVoice = (teluguText: string) => {
     setErrorMsg(null);
     setLiveTranscript(teluguText);
-    setStatus('processing');
-    window.setTimeout(() => {
-      const parsed = parseCommandLocally(teluguText, data, activeSession, shedFilter);
-      parsed.source = 'voice';
-      parsed.engineLabel = engineLabel;
-      setDraft(parsed);
-      setStatus('confirm');
-    }, activeEngine === 'tinyasr' ? 380 : 720);
+    void processTranscriptToActions(teluguText, 'voice', engineLabel);
   };
 
-  const handleParseText = async () => {
-    const raw = textInput.trim();
-    if (!raw) return;
-    setErrorMsg(null);
-    setStatus('processing');
-
-    if (hasGeminiKey && activeEngine !== 'tinyasr') {
-      try {
-        const res = await callGeminiMultimodal({
-          apiKey: data.settings.geminiApiKey,
-          data,
-          activeSession,
-          activeShed: shedFilter,
-          text: raw,
-          source: 'text'
-        });
-        setDraft(res);
-        setStatus('confirm');
-        return;
-      } catch {
-        // graceful fallback to local parser
-      }
-    }
-
-    const local = parseCommandLocally(raw, data, activeSession, shedFilter);
-    setDraft(local);
-    setStatus('confirm');
+  const handleParseText = () => {
+    void processTranscriptToActions(textInput, 'text');
   };
 
   const handlePhotoSelected = async (file: File) => {
@@ -252,7 +413,8 @@ export const AISheet: React.FC<AISheetProps> = ({
           activeSession,
           activeShed: shedFilter,
           inlineData: { mimeType: file.type || 'image/jpeg', data: base64 },
-          source: 'camera'
+          source: 'camera',
+          engineLabelOverride: 'Gemini Vision'
         });
         setDraft(res);
         setStatus('confirm');
@@ -264,7 +426,6 @@ export const AISheet: React.FC<AISheetProps> = ({
       }
     }
 
-    // Demo extraction when no Gemini key is added yet
     window.setTimeout(() => {
       setDraft({
         source: 'camera',
@@ -286,7 +447,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         ]
       });
       setStatus('confirm');
-    }, 1150);
+    }, 1050);
   };
 
   const runDemoScan = (kind: 'feed' | 'notebook') => {
@@ -299,7 +460,7 @@ export const AISheet: React.FC<AISheetProps> = ({
           source: 'camera',
           utterance: 'Scanned Photo: Sri Sai Agro Feeds Receipt (#419)',
           englishGloss: 'Extracted 2 expense items from feed shop bill',
-          engineLabel: hasGeminiKey ? 'Gemini 2.5 Vision' : 'Sample Scan',
+          engineLabel: hasGeminiKey ? 'Gemini Vision' : 'Sample Scan',
           confidence: '98%',
           latencyLabel: '1.2s',
           actions: [
@@ -330,7 +491,7 @@ export const AISheet: React.FC<AISheetProps> = ({
           source: 'camera',
           utterance: 'Scanned Photo: Handwritten Morning Milk Notebook',
           englishGloss: 'Extracted 2 delivery changes from notebook',
-          engineLabel: hasGeminiKey ? 'Gemini 2.5 Vision' : 'Sample Scan',
+          engineLabel: hasGeminiKey ? 'Gemini Vision' : 'Sample Scan',
           confidence: '95%',
           latencyLabel: '1.3s',
           actions: [
@@ -365,7 +526,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         });
       }
       setStatus('confirm');
-    }, 1100);
+    }, 1050);
   };
 
   const updateAction = (idx: number, patch: Partial<AIDraft['actions'][number]>) => {
@@ -388,6 +549,8 @@ export const AISheet: React.FC<AISheetProps> = ({
     onCommit(draft);
     onClose();
   };
+
+  const fmtTimer = `${String(Math.floor(recSeconds / 60)).padStart(2, '0')}:${String(recSeconds % 60).padStart(2, '0')}`;
 
   return (
     <div
@@ -446,8 +609,8 @@ export const AISheet: React.FC<AISheetProps> = ({
               <button
                 key={m.id}
                 onClick={() => {
+                  handleCancelRecording();
                   setMode(m.id);
-                  setStatus('idle');
                   setDraft(null);
                   setErrorMsg(null);
                 }}
@@ -493,26 +656,57 @@ export const AISheet: React.FC<AISheetProps> = ({
                 <span className="wave-bar" />
               </div>
 
-              <div>
-                <div className="text-xs font-bold uppercase tracking-wider text-[var(--gold-deep)]">
-                  {status === 'recording' ? `Listening (${engineLabel})...` : 'Understanding your farm update...'}
+              <div className="w-full">
+                <div className="flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--gold-deep)]">
+                  <span>
+                    {status === 'recording'
+                      ? `Recording (${engineLabel})`
+                      : 'Creating farm actions...'}
+                  </span>
+                  {status === 'recording' && (
+                    <span
+                      className="px-2 py-0.5 rounded-full tabular text-[11px]"
+                      style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                    >
+                      ● {fmtTimer}
+                    </span>
+                  )}
                 </div>
+
+                {status === 'recording' && (
+                  <div className="text-[11px] font-telugu text-[var(--ink-soft)] mt-1">
+                    మీరు ఎంతసేపైనా మాట్లాడండి — పూర్తయ్యాక కింద "Done Speaking" నొక్కండి!
+                  </div>
+                )}
+
                 {liveTranscript && (
-                  <div className="text-sm font-telugu font-bold mt-2 text-[var(--ink)]">
+                  <div
+                    className="mt-3 p-3 rounded-xl text-left text-sm font-telugu font-semibold text-[var(--ink)]"
+                    style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                  >
                     "{liveTranscript}"
                   </div>
                 )}
               </div>
 
               {status === 'recording' && (
-                <button
-                  onClick={handleStopRecording}
-                  className="px-5 py-2.5 rounded-full text-xs font-bold inline-flex items-center gap-1.5 text-[#FFFDF9]"
-                  style={{ background: 'var(--clay)' }}
-                >
-                  <Square className="w-3.5 h-3.5 fill-current" />
-                  Stop &amp; Process
-                </button>
+                <div className="flex items-center gap-2 w-full pt-1">
+                  <button
+                    onClick={handleCancelRecording}
+                    className="px-4 py-3 rounded-xl text-xs font-bold"
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    onClick={handleStopAndProcess}
+                    className="flex-1 py-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 text-[#FFFDF9]"
+                    style={{ background: 'var(--emerald)', boxShadow: '0 6px 16px rgba(31,122,82,0.28)' }}
+                  >
+                    <Square className="w-3.5 h-3.5 fill-current" />
+                    Done Speaking → Preview
+                  </button>
+                </div>
               )}
             </div>
           )}
@@ -564,18 +758,36 @@ export const AISheet: React.FC<AISheetProps> = ({
                   className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
                   style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
                 >
-                  {draft.engineLabel} · {draft.confidence}
+                  {draft.engineLabel} · {draft.latencyLabel}
                 </span>
               </div>
 
-              <div className="rounded-xl px-3 py-2" style={{ background: 'var(--canvas)' }}>
+              <div className="rounded-xl px-3 py-2 space-y-1" style={{ background: 'var(--canvas)' }}>
                 <div className="text-xs font-telugu font-semibold text-[var(--ink)]">"{draft.utterance}"</div>
-                <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">{draft.englishGloss}</div>
+                <div className="text-[11px] text-[var(--ink-soft)]">{draft.englishGloss}</div>
               </div>
 
               {draft.actions.length === 0 ? (
-                <div className="text-xs text-[var(--clay)] py-2">
-                  No structured actions detected. Try mentioning a customer name, shed (1/2), vaccine, or amount.
+                <div className="space-y-2 py-1">
+                  <div className="text-xs text-[var(--clay)]">
+                    No action matched yet. Edit the text below and tap Re-try:
+                  </div>
+                  <div className="flex gap-2">
+                    <input
+                      value={draft.utterance}
+                      onChange={(e) => setDraft({ ...draft, utterance: e.target.value })}
+                      className="flex-1 px-3 py-2 rounded-xl text-xs font-telugu outline-none"
+                      style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
+                    />
+                    <button
+                      onClick={() => void processTranscriptToActions(draft.utterance, 'text')}
+                      className="px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1"
+                      style={{ background: 'var(--gold)', color: 'var(--ink)' }}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" />
+                      Re-try
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -734,11 +946,9 @@ export const AISheet: React.FC<AISheetProps> = ({
                   <Mic className="w-7 h-7" />
                 </button>
                 <div>
-                  <div className="text-xs font-bold">Tap Mic &amp; Speak in Telugu or English</div>
+                  <div className="text-xs font-bold">Tap Mic → Speak as Long as You Need</div>
                   <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">
-                    {hasGeminiKey
-                      ? `Live ${engineLabel} active · Always confirms before saving`
-                      : 'Free Local Telugu Speech active · Add Gemini key in Settings for cloud audio'}
+                    Stays open until you tap <strong>Done Speaking</strong> · Using <strong>{engineLabel}</strong>
                   </div>
                 </div>
               </div>

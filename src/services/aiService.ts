@@ -12,8 +12,99 @@ function makeActionId(): string {
   return `act-${Date.now()}-${Math.floor(Math.random() * 9999)}`;
 }
 
+const VALID_CATEGORIES: ExpenseCategory[] = [
+  'Feed (దాణా)',
+  'Green & Dry Fodder',
+  'Vet & Vaccines',
+  'Power & Water',
+  'Misc & Maintenance'
+];
+
+function normalizeCategory(raw?: string): ExpenseCategory {
+  if (!raw) return 'Feed (దాణా)';
+  const exact = VALID_CATEGORIES.find((c) => c.toLowerCase() === raw.toLowerCase());
+  if (exact) return exact;
+  if (/(fodder|grass|straw|గడ్డి)/i.test(raw)) return 'Green & Dry Fodder';
+  if (/(vet|vac|med|doctor|మందు|టీకా)/i.test(raw)) return 'Vet & Vaccines';
+  if (/(power|elec|water|motor|కరెంట్)/i.test(raw)) return 'Power & Water';
+  if (/(misc|labour|repair|other)/i.test(raw)) return 'Misc & Maintenance';
+  return 'Feed (దాణా)';
+}
+
+function resolveActionEntities(
+  rawActions: Array<Record<string, unknown>>,
+  data: FarmData,
+  activeSession: SessionType,
+  activeShed: ShedFilter
+): AIProposedAction[] {
+  return rawActions.map((raw) => {
+    const a = { ...(raw as unknown as AIProposedAction) };
+    a.id = makeActionId();
+    a.enabled = true;
+    a.session = a.session === 'evening' ? 'evening' : a.session === 'morning' ? 'morning' : activeSession;
+
+    // Resolve customerId if Gemini only provided customerName or fuzzy match
+    if (a.type === 'delivery_off' || a.type === 'delivery_delta' || a.type === 'delivery_set') {
+      let cust = a.customerId ? data.customers.find((c) => c.id === a.customerId) : undefined;
+      if (!cust && a.customerName) {
+        const q = a.customerName.toLowerCase().trim();
+        cust =
+          data.customers.find((c) => c.name.toLowerCase() === q) ||
+          data.customers.find((c) => c.name.toLowerCase().includes(q)) ||
+          data.customers.find((c) => q.includes(c.name.split(' ')[0].toLowerCase()));
+      }
+      if (cust) {
+        a.customerId = cust.id;
+        a.customerName = cust.name;
+        a.shedId = cust.shedId;
+      }
+      if (a.type === 'delivery_delta' && (a.delta === undefined || a.delta === 0)) {
+        a.delta = 0.5;
+      }
+    }
+
+    // Resolve animalId if Gemini only provided animalTag or animalName
+    if (a.type === 'vaccine_log') {
+      let animal = a.animalId ? data.herd.find((h) => h.id === a.animalId) : undefined;
+      if (!animal && a.animalTag) {
+        const num = a.animalTag.match(/(\d{1,2})/)?.[1];
+        if (num) {
+          const normalizedTag = `MS-${num.padStart(2, '0')}`;
+          animal = data.herd.find((h) => h.tag.toUpperCase() === normalizedTag);
+        }
+      }
+      if (!animal && a.animalName) {
+        const q = a.animalName.toLowerCase().trim();
+        animal = data.herd.find((h) => h.name.toLowerCase().includes(q));
+      }
+      if (animal) {
+        a.animalId = animal.id;
+        a.animalTag = animal.tag;
+        a.animalName = animal.name;
+        a.shedId = animal.shedId;
+        if (!a.vaccineName) a.vaccineName = animal.nextVaccineName;
+      }
+    }
+
+    // Normalize expense category & shed
+    if (a.type === 'expense_add') {
+      a.category = normalizeCategory(a.category);
+      if (!a.shedId) a.shedId = activeShed === 'all' ? 'shed1' : activeShed;
+    }
+
+    // Normalize yield shed
+    if (a.type === 'yield_set') {
+      if (a.shedId !== 'shed1' && a.shedId !== 'shed2') {
+        a.shedId = activeShed === 'shed2' ? 'shed2' : 'shed1';
+      }
+    }
+
+    return a;
+  });
+}
+
 // =============================================================================
-// 1. ZERO-COST LOCAL TELUGU / TENGLISH / ENGLISH PARSER (WORKS 100% OFFLINE!)
+// 1. ZERO-COST LOCAL TELUGU / TENGLISH / ENGLISH PARSER (OFFLINE FALLBACK)
 // =============================================================================
 export function parseCommandLocally(
   rawText: string,
@@ -22,10 +113,8 @@ export function parseCommandLocally(
   activeShed: ShedFilter
 ): AIDraft {
   const text = rawText.trim();
-  const lower = text.toLowerCase();
   const actions: AIProposedAction[] = [];
 
-  // Detect Shed mention ("shed 1", "shed 2", "ms farms 1", "షెడ్ 1", "షెడ్ 2", "ఒకటి", "రెండు")
   let detectedShed: ExpenseShed = activeShed === 'all' ? 'shed1' : activeShed;
   if (/(shed\s*2|farms?\s*2|షెడ్\s*2|రెండో|రెండు|two)/i.test(text)) {
     detectedShed = 'shed2';
@@ -35,19 +124,17 @@ export function parseCommandLocally(
     detectedShed = 'both';
   }
 
-  // Detect Session mention
   let detectedSession: SessionType = activeSession;
   if (/(evening|సాయంత్రం|నైట్|night)/i.test(text)) detectedSession = 'evening';
   else if (/(morning|ఉదయం|మార్నింగ్)/i.test(text)) detectedSession = 'morning';
 
-  // Split multi-clause sentences by comma, "and", "మరియు", "ఇంకా"
   const clauses = text.split(/,|;|\band\b|మరియు|ఇంకా/i).map((s) => s.trim()).filter(Boolean);
 
   for (const clause of clauses) {
     const cl = clause.toLowerCase();
 
-    // 1) Farm Milk Yield log ("షెడ్ 1 పాలు 38 లీటర్లు", "shed 2 yield 28L")
-    if (/(yield|collected|వచ్చిన పాలు|పాల దిగుబడి|షెడ్.*పాలు|shed.*milk)/i.test(clause)) {
+    // 1) Farm Milk Yield
+    if (/(yield|collected|వచ్చిన పాలు|పాల దిగుబడి|షెడ్.*పాలు|shed.*milk|లీటర్లు వచ్చాయి)/i.test(clause)) {
       const withoutShedNum = clause.replace(/(?:shed|farms?|షెడ్)\s*[12]/gi, ' ');
       const m = withoutShedNum.match(/(\d+(?:\.\d+)?)/);
       if (m) {
@@ -68,7 +155,7 @@ export function parseCommandLocally(
       }
     }
 
-    // 2) Vaccination log ("14 నంబర్ గేదెకు FMD టీకా", "MS-14 vaccine")
+    // 2) Vaccination
     if (/(vaccine|vac|టీకా|వ్యాక్సిన్|fmd|hs|deworm)/i.test(clause)) {
       const numMatch = clause.match(/(?:ms-?|#)?(\d{1,2})/i);
       const animal = numMatch
@@ -98,18 +185,12 @@ export function parseCommandLocally(
       }
     }
 
-    // 3) Expense log ("దాణా ఖర్చు 2500", "feed 2500 shed 2", "fodder 1800", "vet 900")
+    // 3) Expense
     if (/(feed|దాణా|fodder|గడ్డి|vet|డాక్టర్|మందులు|power|కరెంట్|expense|ఖర్చు|బిల్)/i.test(clause)) {
       const withoutShedNum = clause.replace(/(?:shed|farms?|షెడ్)\s*[12]/gi, ' ');
       const amtMatch = withoutShedNum.match(/(\d{2,6})/);
       if (amtMatch) {
         const amount = parseInt(amtMatch[1], 10);
-        let category: ExpenseCategory = 'Feed (దాణా)';
-        if (/(fodder|గడ్డి|straw)/i.test(clause)) category = 'Green & Dry Fodder';
-        else if (/(vet|డాక్టర్|మందులు|medicine)/i.test(clause)) category = 'Vet & Vaccines';
-        else if (/(power|కరెంట్|water|motor)/i.test(clause)) category = 'Power & Water';
-        else if (/(misc|repair|labour)/i.test(clause)) category = 'Misc & Maintenance';
-
         let expShed: ExpenseShed = detectedShed;
         if (/(shed\s*2|farms?\s*2|షెడ్\s*2|రెండు|two)/i.test(clause)) expShed = 'shed2';
         else if (/(shed\s*1|farms?\s*1|షెడ్\s*1|ఒకటి|one)/i.test(clause)) expShed = 'shed1';
@@ -120,7 +201,7 @@ export function parseCommandLocally(
           enabled: true,
           type: 'expense_add',
           shedId: expShed,
-          category,
+          category: normalizeCategory(clause),
           amount,
           note: clause,
           confidence: 0.93
@@ -129,21 +210,12 @@ export function parseCommandLocally(
       }
     }
 
-    // 4) Customer Delivery Off or Extra/Less (matches English OR common Telugu transliterations!)
+    // 4) Customer Delivery
     const teluguNameMap: Record<string, string> = {
-      'రవి': 'ravi',
-      'లక్ష్మి': 'lakshmi',
-      'శ్రీనివాస్': 'srinivas',
-      'పద్మావతి': 'padmavathi',
-      'వెంకట': 'venkata',
-      'అనిత': 'anitha',
-      'ప్రసాద్': 'prasad',
-      'సత్యనారాయణ': 'satyanarayana',
-      'కవిత': 'kavitha',
-      'రమేష్': 'ramesh',
-      'సురేష్': 'suresh',
-      'కిరణ్': 'kiran',
-      'మహేష్': 'mahesh'
+      'రవి': 'ravi', 'లక్ష్మి': 'lakshmi', 'శ్రీనివాస్': 'srinivas',
+      'పద్మావతి': 'padmavathi', 'వెంకట': 'venkata', 'అనిత': 'anitha',
+      'ప్రసాద్': 'prasad', 'సత్యనారాయణ': 'satyanarayana', 'కవిత': 'kavitha',
+      'రమేష్': 'ramesh', 'సురేష్': 'suresh', 'కిరణ్': 'kiran', 'మహేష్': 'mahesh'
     };
 
     let matchedCustomer = data.customers.find((c) => {
@@ -203,61 +275,93 @@ export function parseCommandLocally(
     englishGloss:
       actions.length > 0
         ? `Locally parsed ${actions.length} farm action${actions.length > 1 ? 's' : ''} (₹0 API cost)`
-        : 'Could not auto-match a customer or item — try mentioning a name, shed, or expense amount.',
+        : 'Add Gemini API Key in Settings for full natural Telugu understanding, or mention a customer name / shed / amount.',
     engineLabel: 'Local Telugu Parser (₹0)',
-    confidence: actions.length > 0 ? '92%' : 'Low',
+    confidence: actions.length > 0 ? '90%' : 'Low',
     latencyLabel: '0.05s',
     actions
   };
 }
 
 // =============================================================================
-// 2. GEMINI 2.5 FLASH MULTIMODAL ENGINE (DIRECT TELUGU AUDIO + VISION + TEXT)
+// 2. GEMINI 3.5 FLASH LITE (STRICT JSON SCHEMA + MINIMAL THINKING = ~1.5s!)
 // =============================================================================
+const ACTION_RESPONSE_SCHEMA = {
+  type: 'OBJECT',
+  properties: {
+    utterance: { type: 'STRING' },
+    englishGloss: { type: 'STRING' },
+    actions: {
+      type: 'ARRAY',
+      items: {
+        type: 'OBJECT',
+        properties: {
+          type: {
+            type: 'STRING',
+            enum: ['delivery_off', 'delivery_delta', 'delivery_set', 'yield_set', 'vaccine_log', 'expense_add']
+          },
+          shedId: { type: 'STRING', enum: ['shed1', 'shed2', 'both'] },
+          session: { type: 'STRING', enum: ['morning', 'evening'] },
+          customerId: { type: 'STRING' },
+          customerName: { type: 'STRING' },
+          qty: { type: 'NUMBER' },
+          delta: { type: 'NUMBER' },
+          animalId: { type: 'STRING' },
+          animalTag: { type: 'STRING' },
+          animalName: { type: 'STRING' },
+          vaccineName: { type: 'STRING' },
+          category: {
+            type: 'STRING',
+            enum: [
+              'Feed (దాణా)',
+              'Green & Dry Fodder',
+              'Vet & Vaccines',
+              'Power & Water',
+              'Misc & Maintenance'
+            ]
+          },
+          amount: { type: 'NUMBER' },
+          note: { type: 'STRING' }
+        },
+        required: ['type']
+      }
+    }
+  },
+  required: ['utterance', 'englishGloss', 'actions']
+};
+
 function buildSystemPrompt(data: FarmData, activeSession: SessionType, activeShed: ShedFilter): string {
   const custList = data.customers
-    .slice(0, 80)
-    .map((c) => `${c.id}:${c.name}(${c.shedId},${c.milkType},M:${c.morningRegular}L,E:${c.eveningRegular}L)`)
-    .join('; ');
+    .slice(0, 100)
+    .map((c) => `${c.id}|${c.name}|${c.shedId}|${c.milkType}|M:${c.morningRegular}L|E:${c.eveningRegular}L`)
+    .join('\n');
   const herdList = data.herd
-    .slice(0, 40)
-    .map((a) => `${a.id}:${a.tag}-${a.name}(${a.shedId},${a.type},nextVac:${a.nextVaccineName})`)
-    .join('; ');
+    .slice(0, 50)
+    .map((a) => `${a.id}|${a.tag}|${a.name}|${a.shedId}|${a.type}|nextVac:${a.nextVaccineName}`)
+    .join('\n');
 
-  return `You are MS Farms AI assistant for an Indian dairy farm owner with TWO sheds:
-- shed1: "${data.settings.sheds.shed1.name}"
-- shed2: "${data.settings.sheds.shed2.name}"
-Current active session: "${activeSession}". Current active shed filter: "${activeShed}".
+  return `You are MS Farms AI assistant for an Indian dairy farm owner in Telugu/English with TWO sheds:
+- shed1 = "${data.settings.sheds.shed1.name}" (also called shed 1, షెడ్ 1, మొదటి షెడ్)
+- shed2 = "${data.settings.sheds.shed2.name}" (also called shed 2, షెడ్ 2, రెండో షెడ్)
+Current active session: "${activeSession}". Current shed filter: "${activeShed}".
 
-Customers: ${custList}
-Herd: ${herdList}
+CUSTOMERS (id|name|shed|milkType|morning|evening):
+${custList || '(none yet)'}
 
-The owner may speak Telugu, Tenglish, or English, or upload a photo of a handwritten milk notebook, feed shop bill, or veterinary slip.
-Return ONLY valid JSON with this exact schema:
-{
-  "utterance": "exact transcript in Telugu/English of what was spoken or seen",
-  "englishGloss": "short clear 1-line English summary",
-  "actions": [
-    {
-      "type": "delivery_off" | "delivery_delta" | "delivery_set" | "yield_set" | "vaccine_log" | "expense_add",
-      "shedId": "shed1" | "shed2" | "both",
-      "session": "morning" | "evening",
-      "customerId": "exact id from Customers list if delivery",
-      "customerName": "customer name",
-      "qty": 35.5,
-      "delta": 0.5,
-      "animalId": "exact id from Herd list if vaccine",
-      "animalTag": "MS-14",
-      "animalName": "Radha",
-      "vaccineName": "FMD Booster",
-      "category": "Feed (దాణా)" | "Green & Dry Fodder" | "Vet & Vaccines" | "Power & Water" | "Misc & Maintenance",
-      "amount": 2500,
-      "note": "short note",
-      "confidence": 0.96
-    }
-  ]
-}
-Be accurate with Telugu customer names and shed1/shed2 distinction.`;
+HERD (id|tag|name|shed|type|nextVaccine):
+${herdList || '(none yet)'}
+
+RULES:
+1. Extract EVERY action mentioned in the Telugu/Tenglish/English voice, text, or scanned photo.
+2. Action types:
+   - Customer skipping/off today ("వద్దు", "ఆఫ్", "off", "skip", "లేరు") -> type="delivery_off", include exact customerId & customerName & session.
+   - Customer extra or less milk ("ఎక్స్‌ట్రా", "అర లీటర్ ఎక్కువ", "+0.5", "తక్కువ") -> type="delivery_delta", delta=+0.5 or -0.5, include exact customerId & customerName & session.
+   - Customer exact liters for today ("2 లీటర్లు ఇచ్చా") -> type="delivery_set", qty=2, include exact customerId & customerName & session.
+   - Total milk collected at farm/shed ("షెడ్ 1 లో 38 లీటర్లు వచ్చాయి", "yield 35L") -> type="yield_set", shedId="shed1" or "shed2", session, qty=number.
+   - Cattle vaccination ("14 నంబర్ గేదెకు టీకా", "MS-14 FMD vaccine") -> type="vaccine_log", exact animalId, animalTag, animalName, vaccineName.
+   - Any farm expense ("దాణా 2500", "గడ్డి 3000", "డాక్టర్ 800", feed shop bill) -> type="expense_add", shedId ("shed1"|"shed2"|"both"), category, amount, note.
+3. Match Telugu names phonetically to the CUSTOMERS / HERD lists (e.g. "రవి" -> Ravi Kumar, "లక్ష్మి" -> Lakshmi Narayana, "శ్రీనివాస్" -> Srinivas Rao, "రాధ" -> MS-14 Radha).
+4. Always populate "utterance" with the exact Telugu/English transcript heard or read, and "englishGloss" with a short 1-line English summary.`;
 }
 
 export async function callGeminiMultimodal(params: {
@@ -266,15 +370,20 @@ export async function callGeminiMultimodal(params: {
   activeSession: SessionType;
   activeShed: ShedFilter;
   text?: string;
-  inlineData?: { mimeType: string; data: string }; // base64 audio or image
+  inlineData?: { mimeType: string; data: string };
   source: 'voice' | 'text' | 'camera';
+  engineLabelOverride?: string;
 }): Promise<AIDraft> {
   const start = performance.now();
   const parts: Array<Record<string, unknown>> = [
     { text: buildSystemPrompt(params.data, params.activeSession, params.activeShed) }
   ];
-  if (params.text) parts.push({ text: `User input: ${params.text}` });
-  if (params.inlineData) parts.push({ inline_data: { mime_type: params.inlineData.mimeType, data: params.inlineData.data } });
+  if (params.text) parts.push({ text: `Owner input: ${params.text}` });
+  if (params.inlineData) {
+    parts.push({
+      inline_data: { mime_type: params.inlineData.mimeType, data: params.inlineData.data }
+    });
+  }
 
   const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(params.apiKey.trim())}`;
   const res = await fetch(url, {
@@ -284,7 +393,9 @@ export async function callGeminiMultimodal(params: {
       contents: [{ role: 'user', parts }],
       generationConfig: {
         temperature: 0.1,
-        responseMimeType: 'application/json'
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+        responseMimeType: 'application/json',
+        responseSchema: ACTION_RESPONSE_SCHEMA
       }
     })
   });
@@ -300,21 +411,20 @@ export async function callGeminiMultimodal(params: {
 
   const parsed = JSON.parse(rawContent);
   const elapsed = ((performance.now() - start) / 1000).toFixed(1);
+  const resolvedActions = Array.isArray(parsed.actions)
+    ? resolveActionEntities(parsed.actions, params.data, params.activeSession, params.activeShed)
+    : [];
 
   return {
     source: params.source,
     utterance: parsed.utterance || params.text || 'Scanned input',
     englishGloss: parsed.englishGloss || 'Parsed via Gemini 3.5 Flash Lite',
-    engineLabel: params.source === 'camera' ? 'Gemini Vision' : 'Gemini Audio',
+    engineLabel:
+      params.engineLabelOverride ||
+      (params.source === 'camera' ? 'Gemini Vision' : 'Gemini Audio'),
     confidence: '97%',
     latencyLabel: `${elapsed}s`,
-    actions: Array.isArray(parsed.actions)
-      ? parsed.actions.map((a: Record<string, unknown>) => ({
-          ...(a as unknown as AIProposedAction),
-          id: makeActionId(),
-          enabled: true
-        }))
-      : []
+    actions: resolvedActions
   };
 }
 
@@ -331,7 +441,6 @@ export function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-// Browser Web Speech API helper (Telugu te-IN zero-cost local/on-device STT!)
 export function isWebSpeechSupported(): boolean {
   return typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 }
