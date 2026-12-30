@@ -119,6 +119,8 @@ export interface FarmSettings {
     voiceEnabled: boolean;
     cameraEnabled: boolean;
     alwaysConfirm: boolean;
+    useDecisionsRouter?: boolean;
+    aiReplyEnabled?: boolean;
   };
   firebaseConfigJson: string;
 }
@@ -161,8 +163,10 @@ export interface AIDraft {
   source: InputSource;
   utterance: string;
   englishGloss: string;
+  assistantReply?: string;
   engineLabel: string;
   confidence: string;
   latencyLabel: string;
+  outputTokens?: number;
   actions: AIProposedAction[];
 }

@@ -1,11 +1,27 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Camera, Check, Mic, Play, RefreshCw, Sparkles, Square, Type, X } from 'lucide-react';
-import type { AIDraft, ExpenseShed, FarmData, SessionType, ShedFilter } from '../types';
+import {
+  Camera,
+  Check,
+  MessageSquare,
+  Mic,
+  Play,
+  Send,
+  Sparkles,
+  Square,
+  Trash2,
+  Type,
+  Volume2,
+  X,
+  Zap
+} from 'lucide-react';
+import type { AIDraft, ExpenseShed, FarmData, FarmSettings, SessionType, ShedFilter } from '../types';
 import {
   blobToBase64,
+  callGeminiDecision2,
   callGeminiMultimodal,
   isWebSpeechSupported,
-  parseCommandLocally
+  parseCommandLocally,
+  type ChatTurn
 } from '../services/aiService';
 import { formatINR, getShedName } from '../utils/farmMath';
 
@@ -17,8 +33,22 @@ interface AISheetProps {
   shedFilter: ShedFilter;
   onClose: () => void;
   onCommit: (draft: AIDraft) => void;
+  onUpdateSettings: (patch: Partial<FarmSettings>) => void;
   onShowToast: (msg: string) => void;
 }
+
+interface ChatBubble {
+  id: string;
+  role: 'user' | 'assistant';
+  text: string;
+  englishGloss?: string;
+  engineLabel?: string;
+  latencyLabel?: string;
+  time: string;
+}
+
+const CHAT_STORAGE_KEY = 'ms_farms_chat_session_v1';
+const MAX_PERSISTENT_TURNS = 6; // Keep context tight & ultra-cheap!
 
 const TELUGU_SAMPLES = [
   {
@@ -41,16 +71,37 @@ const TELUGU_SAMPLES = [
 
 function pickBestAudioMimeType(): string {
   if (typeof MediaRecorder === 'undefined') return '';
-  const candidates = [
-    'audio/webm;codecs=opus',
-    'audio/webm',
-    'audio/mp4',
-    'audio/ogg;codecs=opus'
-  ];
+  const candidates = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg;codecs=opus'];
   for (const c of candidates) {
     if (MediaRecorder.isTypeSupported(c)) return c;
   }
   return '';
+}
+
+function loadSavedChat(): ChatBubble[] {
+  try {
+    const raw = localStorage.getItem(CHAT_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) return parsed.slice(-MAX_PERSISTENT_TURNS * 2);
+    }
+  } catch {
+    // ignore
+  }
+  return [];
+}
+
+function speakTelugu(text: string) {
+  if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
+  try {
+    window.speechSynthesis.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = 'te-IN';
+    u.rate = 1.0;
+    window.speechSynthesis.speak(u);
+  } catch {
+    // ignore
+  }
 }
 
 export const AISheet: React.FC<AISheetProps> = ({
@@ -61,6 +112,7 @@ export const AISheet: React.FC<AISheetProps> = ({
   shedFilter,
   onClose,
   onCommit,
+  onUpdateSettings,
   onShowToast
 }) => {
   const [mode, setMode] = useState<'voice' | 'text' | 'camera'>(initialMode);
@@ -68,9 +120,11 @@ export const AISheet: React.FC<AISheetProps> = ({
   const [liveTranscript, setLiveTranscript] = useState('');
   const [recSeconds, setRecSeconds] = useState(0);
   const [textInput, setTextInput] = useState('');
+  const [followUpInput, setFollowUpInput] = useState('');
   const [draft, setDraft] = useState<AIDraft | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [scanPreviewUrl, setScanPreviewUrl] = useState<string | null>(null);
+  const [chatBubbles, setChatBubbles] = useState<ChatBubble[]>(loadSavedChat);
 
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const mediaStreamRef = useRef<MediaStream | null>(null);
@@ -82,6 +136,21 @@ export const AISheet: React.FC<AISheetProps> = ({
   const accumulatedFinalRef = useRef<string>('');
   const latestTranscriptRef = useRef<string>('');
   const timerRef = useRef<number | null>(null);
+
+  const hasGeminiKey = Boolean(data.settings.geminiApiKey.trim());
+  const activeEngine = data.settings.voiceEngine;
+  const twoWayChatEnabled = Boolean(data.settings.toggles.aiReplyEnabled);
+  const useDecisionsRouter = data.settings.toggles.useDecisionsRouter !== false;
+  const useGeminiDirectAudio =
+    hasGeminiKey && (activeEngine === 'gemini' || activeEngine === 'hybrid');
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(CHAT_STORAGE_KEY, JSON.stringify(chatBubbles.slice(-MAX_PERSISTENT_TURNS * 2)));
+    } catch {
+      // ignore
+    }
+  }, [chatBubbles]);
 
   const cleanupRecording = () => {
     if (timerRef.current) {
@@ -117,6 +186,7 @@ export const AISheet: React.FC<AISheetProps> = ({
       setDraft(null);
       setErrorMsg(null);
       setLiveTranscript('');
+      setFollowUpInput('');
       setRecSeconds(0);
       setScanPreviewUrl(null);
     } else {
@@ -133,21 +203,61 @@ export const AISheet: React.FC<AISheetProps> = ({
 
   if (!open) return null;
 
-  const hasGeminiKey = Boolean(data.settings.geminiApiKey.trim());
-  const activeEngine = data.settings.voiceEngine;
-  const useGeminiDirectAudio =
-    hasGeminiKey && (activeEngine === 'gemini' || activeEngine === 'hybrid');
+  const engineBadge = !hasGeminiKey
+    ? 'Local Telugu (₹0)'
+    : twoWayChatEnabled
+      ? 'Persistent Telugu Chat'
+      : useDecisionsRouter
+        ? 'Decision-2 Smart Router'
+        : 'Gemini Flash-Lite';
 
-  const engineLabel =
-    activeEngine === 'tinyasr'
-      ? hasGeminiKey
-        ? 'Local STT + Gemini'
-        : 'Local Telugu (₹0)'
-      : hasGeminiKey
-        ? activeEngine === 'gemini'
-          ? 'Gemini Audio'
-          : 'Auto Hybrid (Gemini)'
-        : 'Local Telugu (₹0)';
+  const getChatHistoryForGemini = (): ChatTurn[] => {
+    if (!twoWayChatEnabled) return [];
+    return chatBubbles.slice(-MAX_PERSISTENT_TURNS).map((b) => ({
+      role: b.role === 'user' ? 'user' : 'model',
+      text: b.role === 'user' ? b.text : `${b.text}${b.englishGloss ? ` (${b.englishGloss})` : ''}`
+    }));
+  };
+
+  const appendChatTurn = (userText: string, res: AIDraft) => {
+    if (!twoWayChatEnabled) return;
+    const now = new Date().toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+    setChatBubbles((prev) =>
+      [
+        ...prev,
+        { id: `u-${Date.now()}`, role: 'user' as const, text: userText, time: now },
+        {
+          id: `a-${Date.now() + 1}`,
+          role: 'assistant' as const,
+          text: res.assistantReply || res.englishGloss,
+          englishGloss: res.englishGloss,
+          engineLabel: res.engineLabel,
+          latencyLabel: res.latencyLabel,
+          time: now
+        }
+      ].slice(-MAX_PERSISTENT_TURNS * 2)
+    );
+  };
+
+  const clearPersistentChat = () => {
+    setChatBubbles([]);
+    localStorage.removeItem(CHAT_STORAGE_KEY);
+    setDraft(null);
+    setStatus('idle');
+    onShowToast('Started fresh chat session');
+  };
+
+  const toggleTwoWayChat = () => {
+    const next = !twoWayChatEnabled;
+    onUpdateSettings({
+      toggles: { ...data.settings.toggles, aiReplyEnabled: next }
+    });
+    onShowToast(
+      next
+        ? 'Two-Way Telugu Chat ON (remembers last 6 turns)'
+        : 'Ultra-Low Cost Mode ON (Decision-2 Router · 0 out tokens)'
+    );
+  };
 
   const processTranscriptToActions = async (
     text: string,
@@ -157,14 +267,36 @@ export const AISheet: React.FC<AISheetProps> = ({
     const clean = text.trim();
     if (!clean) {
       setStatus('idle');
-      setErrorMsg('No speech captured. Hold the phone close and tap "Done Speaking" after talking.');
+      setErrorMsg('No speech captured. Speak clearly, then tap "Done Speaking".');
       return;
     }
     setStatus('processing');
+    setErrorMsg(null);
 
-    // Always use Gemini structured action extraction whenever an API key is configured!
-    // (Even in Local STT / TinyASR mode, sending short text to Gemini costs ~₹0.001 and gives 97% accuracy!)
     if (hasGeminiKey) {
+      // STAGE 1: Ultra-low-cost Gemini Decision-2 Smart Router (0 output tokens · ~0.5s!)
+      // Used whenever Two-Way Chat Reply is OFF and Smart Router is ON.
+      if (!twoWayChatEnabled && useDecisionsRouter) {
+        try {
+          const dec = await callGeminiDecision2({
+            apiKey: data.settings.geminiApiKey,
+            data,
+            activeSession,
+            activeShed: shedFilter,
+            text: clean,
+            source
+          });
+          if (dec.handled && dec.draft) {
+            setDraft(dec.draft);
+            setStatus('confirm');
+            return;
+          }
+        } catch {
+          // fall through cleanly to Stage 2
+        }
+      }
+
+      // STAGE 2: Gemini 3.5 Flash-Lite (for Two-Way Persistent Chat OR Multi-Action / Complex Commands!)
       try {
         const res = await callGeminiMultimodal({
           apiKey: data.settings.geminiApiKey,
@@ -173,14 +305,19 @@ export const AISheet: React.FC<AISheetProps> = ({
           activeShed: shedFilter,
           text: clean,
           source,
-          engineLabelOverride: labelOverride || (source === 'voice' ? 'Local STT + Gemini' : 'Gemini Text')
+          includeReply: twoWayChatEnabled,
+          chatHistory: getChatHistoryForGemini(),
+          engineLabelOverride:
+            labelOverride ||
+            (twoWayChatEnabled ? 'Telugu Chat AI' : 'Smart Escalation (Flash-Lite)')
         });
+        appendChatTurn(clean, res);
         setDraft(res);
         setStatus('confirm');
         return;
       } catch (err) {
         setErrorMsg(
-          `Gemini parse note: ${err instanceof Error ? err.message : 'network error'} — used local fallback.`
+          `Gemini note: ${err instanceof Error ? err.message : 'network error'} — used local fallback.`
         );
       }
     }
@@ -195,9 +332,7 @@ export const AISheet: React.FC<AISheetProps> = ({
   const startTimer = () => {
     setRecSeconds(0);
     if (timerRef.current) window.clearInterval(timerRef.current);
-    timerRef.current = window.setInterval(() => {
-      setRecSeconds((s) => s + 1);
-    }, 1000);
+    timerRef.current = window.setInterval(() => setRecSeconds((s) => s + 1), 1000);
   };
 
   const handleStopAndProcess = () => {
@@ -208,13 +343,11 @@ export const AISheet: React.FC<AISheetProps> = ({
       timerRef.current = null;
     }
 
-    // Stop MediaRecorder (Gemini direct audio path)
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
       return;
     }
 
-    // Stop Web SpeechRecognition (Local STT / TinyASR path)
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null;
@@ -224,7 +357,7 @@ export const AISheet: React.FC<AISheetProps> = ({
       }
       recognitionRef.current = null;
       const finalText = latestTranscriptRef.current.trim();
-      void processTranscriptToActions(finalText, 'voice', hasGeminiKey ? 'Local STT + Gemini' : 'Local Speech te-IN (₹0)');
+      void processTranscriptToActions(finalText, 'voice');
     }
   };
 
@@ -256,14 +389,15 @@ export const AISheet: React.FC<AISheetProps> = ({
         if (event.results[i].isFinal) segmentFinal += chunk + ' ';
         else segmentInterim += chunk;
       }
-      const combined = `${accumulatedFinalRef.current} ${segmentFinal} ${segmentInterim}`.replace(/\s+/g, ' ').trim();
+      const combined = `${accumulatedFinalRef.current} ${segmentFinal} ${segmentInterim}`
+        .replace(/\s+/g, ' ')
+        .trim();
       latestTranscriptRef.current = combined;
       setLiveTranscript(combined);
     };
 
     // eslint-disable-next-line @typescript-eslint/no-explicit-any
     rec.onerror = (event: any) => {
-      // On mobile Chrome, 'no-speech' or 'aborted' fires during brief pauses — don't kill recording!
       const code = event?.error;
       if (code === 'not-allowed' || code === 'service-not-allowed') {
         userStoppedRef.current = true;
@@ -273,8 +407,6 @@ export const AISheet: React.FC<AISheetProps> = ({
       }
     };
 
-    // CRITICAL MOBILE FIX: Android Chrome stops SpeechRecognition every ~5-10s or on brief pause.
-    // Auto-restart seamlessly until the user explicitly taps "Done Speaking"!
     rec.onend = () => {
       if (cancelledRef.current || userStoppedRef.current) return;
       accumulatedFinalRef.current = latestTranscriptRef.current;
@@ -283,14 +415,9 @@ export const AISheet: React.FC<AISheetProps> = ({
           try {
             startContinuousSpeechRecognition();
           } catch {
-            // If browser refuses auto-restart, keep whatever transcript we captured
             userStoppedRef.current = true;
             if (timerRef.current) window.clearInterval(timerRef.current);
-            void processTranscriptToActions(
-              latestTranscriptRef.current,
-              'voice',
-              hasGeminiKey ? 'Local STT + Gemini' : 'Local Speech te-IN (₹0)'
-            );
+            void processTranscriptToActions(latestTranscriptRef.current, 'voice');
           }
         }
       }, 150);
@@ -309,7 +436,7 @@ export const AISheet: React.FC<AISheetProps> = ({
 
     if (useGeminiDirectAudio) {
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-        setErrorMsg('Audio recording requires HTTPS + microphone permission. Switching to Quick Text is also available.');
+        setErrorMsg('Audio recording requires HTTPS + microphone permission.');
         return;
       }
       try {
@@ -341,7 +468,6 @@ export const AISheet: React.FC<AISheetProps> = ({
           setStatus('processing');
           try {
             const base64 = await blobToBase64(blob);
-            // Clean codecs parameter (e.g. "audio/webm;codecs=opus" -> "audio/webm") for Gemini API
             const cleanMime = actualType.split(';')[0] || 'audio/webm';
             const res = await callGeminiMultimodal({
               apiKey: data.settings.geminiApiKey,
@@ -350,8 +476,11 @@ export const AISheet: React.FC<AISheetProps> = ({
               activeShed: shedFilter,
               inlineData: { mimeType: cleanMime, data: base64 },
               source: 'voice',
-              engineLabelOverride: 'Gemini Audio'
+              includeReply: twoWayChatEnabled,
+              chatHistory: getChatHistoryForGemini(),
+              engineLabelOverride: twoWayChatEnabled ? 'Telugu Chat Audio' : 'Gemini Audio'
             });
+            appendChatTurn(res.utterance, res);
             setDraft(res);
             setStatus('confirm');
           } catch (err) {
@@ -360,20 +489,18 @@ export const AISheet: React.FC<AISheetProps> = ({
           }
         };
 
-        // 250ms timeslice guarantees chunks stream safely on Android Chrome & iOS Safari!
         mr.start(250);
         startTimer();
         setStatus('recording');
       } catch (err) {
         setErrorMsg(
-          `Mic unavailable (${err instanceof Error ? err.message : 'denied'}). Allow microphone permission or use Quick Text.`
+          `Mic unavailable (${err instanceof Error ? err.message : 'denied'}). Allow mic permission or use Quick Text.`
         );
         setStatus('idle');
       }
       return;
     }
 
-    // Local Continuous SpeechRecognition (stays open as long as you want until you tap Done!)
     if (isWebSpeechSupported()) {
       try {
         startTimer();
@@ -388,14 +515,16 @@ export const AISheet: React.FC<AISheetProps> = ({
     }
   };
 
-  const runSampleVoice = (teluguText: string) => {
-    setErrorMsg(null);
-    setLiveTranscript(teluguText);
-    void processTranscriptToActions(teluguText, 'voice', engineLabel);
-  };
-
-  const handleParseText = () => {
-    void processTranscriptToActions(textInput, 'text');
+  const handleFollowUpCorrection = (e: React.FormEvent) => {
+    e.preventDefault();
+    const msg = followUpInput.trim();
+    if (!msg) return;
+    setFollowUpInput('');
+    // If Two-Way Chat wasn't enabled yet, include current draft context inline so follow-up STILL works!
+    const enriched = twoWayChatEnabled
+      ? msg
+      : `Previous update was: "${draft?.utterance || ''}" (${draft?.englishGloss || ''}). Correction: ${msg}`;
+    void processTranscriptToActions(enriched, 'text');
   };
 
   const handlePhotoSelected = async (file: File) => {
@@ -414,8 +543,11 @@ export const AISheet: React.FC<AISheetProps> = ({
           activeShed: shedFilter,
           inlineData: { mimeType: file.type || 'image/jpeg', data: base64 },
           source: 'camera',
+          includeReply: twoWayChatEnabled,
+          chatHistory: getChatHistoryForGemini(),
           engineLabelOverride: 'Gemini Vision'
         });
+        appendChatTurn(`[Scanned Photo: ${file.name}]`, res);
         setDraft(res);
         setStatus('confirm');
         return;
@@ -460,6 +592,9 @@ export const AISheet: React.FC<AISheetProps> = ({
           source: 'camera',
           utterance: 'Scanned Photo: Sri Sai Agro Feeds Receipt (#419)',
           englishGloss: 'Extracted 2 expense items from feed shop bill',
+          assistantReply: twoWayChatEnabled
+            ? 'శ్రీ సాయి ఆగ్రో ఫీడ్స్ బిల్లు చదివాను అండి — మొత్తం ₹3,450 (దాణా ₹2,650 + మినరల్ మిక్స్ ₹800). ఓకే కొట్టండి సేవ్ చేసేస్తాను!'
+            : undefined,
           engineLabel: hasGeminiKey ? 'Gemini Vision' : 'Sample Scan',
           confidence: '98%',
           latencyLabel: '1.2s',
@@ -491,6 +626,9 @@ export const AISheet: React.FC<AISheetProps> = ({
           source: 'camera',
           utterance: 'Scanned Photo: Handwritten Morning Milk Notebook',
           englishGloss: 'Extracted 2 delivery changes from notebook',
+          assistantReply: twoWayChatEnabled
+            ? 'నోట్‌బుక్ పేజీలో 2 మార్పులు కనిపించాయి అండి — ఒకసారి చెక్ చేసి Confirm కొట్టండి!'
+            : undefined,
           engineLabel: hasGeminiKey ? 'Gemini Vision' : 'Sample Scan',
           confidence: '95%',
           latencyLabel: '1.3s',
@@ -526,7 +664,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         });
       }
       setStatus('confirm');
-    }, 1050);
+    }, 1000);
   };
 
   const updateAction = (idx: number, patch: Partial<AIDraft['actions'][number]>) => {
@@ -559,7 +697,7 @@ export const AISheet: React.FC<AISheetProps> = ({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] max-h-[90vh] flex flex-col overflow-hidden"
+        className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] max-h-[92vh] flex flex-col overflow-hidden"
         style={{
           background: 'var(--canvas)',
           border: '1px solid var(--hairline)',
@@ -572,32 +710,76 @@ export const AISheet: React.FC<AISheetProps> = ({
         </div>
 
         {/* Header */}
-        <div className="px-4 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
-          <div>
-            <div className="flex items-center gap-2">
+        <div className="px-4 pb-2.5 flex items-center justify-between border-b border-[var(--hairline)]">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-serif-display text-[17px] font-bold">MS Farms AI</span>
               <span
-                className="px-2 py-0.5 rounded-full text-[10px] font-bold"
+                className="px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1"
                 style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
               >
-                {engineLabel}
+                <Zap className="w-2.5 h-2.5" />
+                {engineBadge}
               </span>
             </div>
-            <div className="text-xs font-telugu text-[var(--ink-soft)]">
+            <div className="text-[11px] font-telugu text-[var(--ink-soft)] truncate">
               తెలుగులో చెప్పండి, టైప్ చేయండి, లేదా బిల్ ఫోటో తీయండి
             </div>
           </div>
           <button
             onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center"
+            className="w-8 h-8 rounded-full flex items-center justify-center shrink-0"
             style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
           >
             <X className="w-4 h-4" />
           </button>
         </div>
 
+        {/* Quick Two-Way Persistent Chat Toggle Strip */}
+        <div
+          className="px-4 py-2 flex items-center justify-between gap-2 border-b"
+          style={{ background: 'var(--porcelain)', borderColor: 'var(--hairline)' }}
+        >
+          <button
+            onClick={toggleTwoWayChat}
+            className="inline-flex items-center gap-1.5 text-[11px] font-bold transition-all"
+            style={{ color: twoWayChatEnabled ? 'var(--emerald)' : 'var(--ink-soft)' }}
+          >
+            <MessageSquare className="w-3.5 h-3.5" />
+            <span>
+              {twoWayChatEnabled
+                ? `Two-Way Telugu Chat: ON (${Math.min(chatBubbles.length, MAX_PERSISTENT_TURNS * 2)}/${MAX_PERSISTENT_TURNS * 2} msgs)`
+                : 'Fast Action Mode (Decision-2 · ₹0.008)'}
+            </span>
+          </button>
+
+          <div className="flex items-center gap-1.5">
+            {twoWayChatEnabled && chatBubbles.length > 0 && (
+              <button
+                onClick={clearPersistentChat}
+                className="px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1"
+                style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                title="Clear chat history"
+              >
+                <Trash2 className="w-2.5 h-2.5" />
+                New
+              </button>
+            )}
+            <button
+              onClick={toggleTwoWayChat}
+              className="px-2.5 py-1 rounded-full text-[10px] font-bold transition-all"
+              style={{
+                background: twoWayChatEnabled ? 'var(--emerald)' : 'var(--canvas-deep)',
+                color: twoWayChatEnabled ? '#FFFDF9' : 'var(--ink-soft)'
+              }}
+            >
+              {twoWayChatEnabled ? 'Chat ON' : 'Enable Chat'}
+            </button>
+          </div>
+        </div>
+
         {/* Mode Switcher */}
-        <div className="px-4 pt-3">
+        <div className="px-4 pt-2.5">
           <div className="ms-well grid grid-cols-3 p-1 rounded-[14px]">
             {(
               [
@@ -639,6 +821,39 @@ export const AISheet: React.FC<AISheetProps> = ({
             </div>
           )}
 
+          {/* PERSISTENT CHAT HISTORY THREAD (Shown when Two-Way Chat is ON & has recent messages) */}
+          {twoWayChatEnabled && chatBubbles.length > 0 && status !== 'confirm' && (
+            <div className="space-y-2 pb-1">
+              <div className="text-[10px] font-bold uppercase tracking-wider text-[var(--ink-faint)] px-1">
+                Active Chat Memory (Last {MAX_PERSISTENT_TURNS} turns remembered)
+              </div>
+              <div className="space-y-1.5 max-h-40 overflow-y-auto pr-1">
+                {chatBubbles.slice(-6).map((b) => (
+                  <div
+                    key={b.id}
+                    className={`flex ${b.role === 'user' ? 'justify-end' : 'justify-start'}`}
+                  >
+                    <div
+                      className="max-w-[86%] rounded-2xl px-3 py-2 text-xs font-telugu"
+                      style={
+                        b.role === 'user'
+                          ? { background: 'var(--ink)', color: 'var(--porcelain)' }
+                          : {
+                              background: 'var(--gold-wash)',
+                              color: 'var(--ink)',
+                              border: '1px solid rgba(229,163,43,0.35)'
+                            }
+                      }
+                    >
+                      <div>{b.text}</div>
+                      <div className="text-[9px] opacity-65 mt-0.5 text-right">{b.time}</div>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           {/* RECORDING / PROCESSING */}
           {(status === 'recording' || status === 'processing') && (
             <div className="ms-card p-5 flex flex-col items-center text-center space-y-3.5">
@@ -660,8 +875,10 @@ export const AISheet: React.FC<AISheetProps> = ({
                 <div className="flex items-center justify-center gap-2 text-xs font-bold uppercase tracking-wider text-[var(--gold-deep)]">
                   <span>
                     {status === 'recording'
-                      ? `Recording (${engineLabel})`
-                      : 'Creating farm actions...'}
+                      ? `Recording (${engineBadge})`
+                      : twoWayChatEnabled
+                        ? 'Thinking & writing Telugu reply...'
+                        : 'Routing via Decision-2...'}
                   </span>
                   {status === 'recording' && (
                     <span
@@ -675,7 +892,7 @@ export const AISheet: React.FC<AISheetProps> = ({
 
                 {status === 'recording' && (
                   <div className="text-[11px] font-telugu text-[var(--ink-soft)] mt-1">
-                    మీరు ఎంతసేపైనా మాట్లాడండి — పూర్తయ్యాక కింద "Done Speaking" నొక్కండి!
+                    మీరు ఎంతసేపైనా మాట్లాడండి — పూర్తయ్యాక "Done Speaking" నొక్కండి!
                   </div>
                 )}
 
@@ -730,203 +947,243 @@ export const AISheet: React.FC<AISheetProps> = ({
                   </div>
                 )}
               </div>
-              <div className="text-xs font-bold text-[var(--gold-deep)]">
-                Extracting lines with AI Vision...
-              </div>
+              <div className="text-xs font-bold text-[var(--gold-deep)]">Extracting lines with AI Vision...</div>
             </div>
           )}
 
-          {/* CONFIRMATION CARD */}
+          {/* CONFIRMATION CARD + OPTIONAL TWO-WAY TELUGU REPLY BUBBLE */}
           {status === 'confirm' && draft && (
-            <div
-              className="ms-card p-4 space-y-3 anim-in"
-              style={{
-                borderColor: 'rgba(229,163,43,0.55)',
-                boxShadow: '0 10px 28px -8px rgba(229,163,43,0.22)'
-              }}
-            >
-              <div className="flex items-start justify-between gap-2">
-                <div>
-                  <div className="text-xs font-telugu font-bold text-[var(--gold-deep)]">
-                    నేను ఇలా అర్థం చేసుకున్నాను
-                  </div>
-                  <div className="text-[11px] font-semibold text-[var(--ink-soft)]">
-                    I understood this — edit any field before saving
-                  </div>
-                </div>
-                <span
-                  className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
-                  style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+            <div className="space-y-3 anim-in">
+              {/* Two-Way Conversational Telugu Reply Bubble (when enabled!) */}
+              {draft.assistantReply && (
+                <div
+                  className="rounded-2xl p-3.5 space-y-2"
+                  style={{
+                    background: 'linear-gradient(135deg, #FFFDF9 0%, #FDF0D6 100%)',
+                    border: '1.5px solid rgba(229,163,43,0.5)'
+                  }}
                 >
-                  {draft.engineLabel} · {draft.latencyLabel}
-                </span>
-              </div>
-
-              <div className="rounded-xl px-3 py-2 space-y-1" style={{ background: 'var(--canvas)' }}>
-                <div className="text-xs font-telugu font-semibold text-[var(--ink)]">"{draft.utterance}"</div>
-                <div className="text-[11px] text-[var(--ink-soft)]">{draft.englishGloss}</div>
-              </div>
-
-              {draft.actions.length === 0 ? (
-                <div className="space-y-2 py-1">
-                  <div className="text-xs text-[var(--clay)]">
-                    No action matched yet. Edit the text below and tap Re-try:
-                  </div>
-                  <div className="flex gap-2">
-                    <input
-                      value={draft.utterance}
-                      onChange={(e) => setDraft({ ...draft, utterance: e.target.value })}
-                      className="flex-1 px-3 py-2 rounded-xl text-xs font-telugu outline-none"
-                      style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                    />
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-[10px] font-bold uppercase tracking-wider text-[var(--gold-deep)]">
+                      MS Farms Assistant Reply
+                    </span>
                     <button
-                      onClick={() => void processTranscriptToActions(draft.utterance, 'text')}
-                      className="px-3 py-2 rounded-xl text-xs font-bold inline-flex items-center gap-1"
-                      style={{ background: 'var(--gold)', color: 'var(--ink)' }}
+                      onClick={() => speakTelugu(draft.assistantReply!)}
+                      className="px-2 py-0.5 rounded-full text-[10px] font-bold inline-flex items-center gap-1"
+                      style={{ background: 'var(--porcelain)', color: 'var(--gold-deep)' }}
+                      title="Listen in Telugu"
                     >
-                      <RefreshCw className="w-3.5 h-3.5" />
-                      Re-try
+                      <Volume2 className="w-3 h-3" />
+                      Listen
                     </button>
                   </div>
-                </div>
-              ) : (
-                <div className="space-y-2">
-                  {draft.actions.map((act, i) => (
-                    <div
-                      key={act.id}
-                      className="rounded-xl p-2.5 flex items-start gap-2.5"
-                      style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                    >
-                      <input
-                        type="checkbox"
-                        checked={act.enabled}
-                        onChange={(e) => updateAction(i, { enabled: e.target.checked })}
-                        className="mt-1 accent-[#1F7A52] w-4 h-4 shrink-0"
-                      />
-                      <div className="flex-1 min-w-0 space-y-1">
-                        {act.type === 'delivery_off' && (
-                          <>
-                            <div className="text-xs font-bold truncate">{act.customerName}</div>
-                            <div className="text-[11px] text-[var(--clay)]">
-                              Mark OFF ({act.session || activeSession})
-                            </div>
-                          </>
-                        )}
-
-                        {(act.type === 'delivery_delta' || act.type === 'delivery_set') && (
-                          <>
-                            <div className="text-xs font-bold truncate">{act.customerName}</div>
-                            <div className="text-[11px] flex items-center gap-1.5 text-[var(--ink-soft)]">
-                              <span>{act.type === 'delivery_set' ? 'Set qty:' : 'Change:'}</span>
-                              <input
-                                type="number"
-                                step="0.5"
-                                value={act.type === 'delivery_set' ? act.qty ?? 1 : act.delta ?? 0.5}
-                                onChange={(e) =>
-                                  updateAction(
-                                    i,
-                                    act.type === 'delivery_set'
-                                      ? { qty: parseFloat(e.target.value) || 0 }
-                                      : { delta: parseFloat(e.target.value) || 0.5 }
-                                  )
-                                }
-                                className="ai-chip-edit w-16 text-xs tabular outline-none"
-                              />
-                              <span>L ({act.session || activeSession})</span>
-                            </div>
-                          </>
-                        )}
-
-                        {act.type === 'yield_set' && (
-                          <>
-                            <div className="text-xs font-bold">
-                              Farm Milk Yield · {getShedName(data, act.shedId || 'shed1')}
-                            </div>
-                            <div className="flex items-center gap-2 text-[11px] text-[var(--ink-soft)]">
-                              <select
-                                value={act.shedId || 'shed1'}
-                                onChange={(e) => updateAction(i, { shedId: e.target.value as ExpenseShed })}
-                                className="ai-chip-edit text-[11px] outline-none"
-                              >
-                                <option value="shed1">{data.settings.sheds.shed1.name}</option>
-                                <option value="shed2">{data.settings.sheds.shed2.name}</option>
-                              </select>
-                              <input
-                                type="number"
-                                step="0.5"
-                                value={act.qty ?? 30}
-                                onChange={(e) => updateAction(i, { qty: parseFloat(e.target.value) || 0 })}
-                                className="ai-chip-edit w-16 text-xs tabular outline-none"
-                              />
-                              <span>L ({act.session || activeSession})</span>
-                            </div>
-                          </>
-                        )}
-
-                        {act.type === 'vaccine_log' && (
-                          <>
-                            <div className="text-xs font-bold">
-                              {act.animalTag} · {act.animalName}
-                            </div>
-                            <div className="text-[11px] text-[var(--emerald)]">
-                              Log {act.vaccineName} Done Today
-                            </div>
-                          </>
-                        )}
-
-                        {act.type === 'expense_add' && (
-                          <>
-                            <div className="flex items-center justify-between gap-1">
-                              <span className="text-xs font-bold">{act.category}</span>
-                              <select
-                                value={act.shedId || 'shed1'}
-                                onChange={(e) => updateAction(i, { shedId: e.target.value as ExpenseShed })}
-                                className="ai-chip-edit text-[10px] outline-none"
-                              >
-                                <option value="shed1">{data.settings.sheds.shed1.name}</option>
-                                <option value="shed2">{data.settings.sheds.shed2.name}</option>
-                                <option value="both">Both Sheds</option>
-                              </select>
-                            </div>
-                            <div className="text-[11px] flex items-center gap-1 text-[var(--ink-soft)]">
-                              <span>₹</span>
-                              <input
-                                type="number"
-                                step="50"
-                                value={act.amount ?? 0}
-                                onChange={(e) => updateAction(i, { amount: parseInt(e.target.value, 10) || 0 })}
-                                className="ai-chip-edit w-20 text-xs tabular outline-none"
-                              />
-                              <span className="truncate">{act.note}</span>
-                            </div>
-                          </>
-                        )}
-                      </div>
-                    </div>
-                  ))}
+                  <div className="text-sm font-telugu font-semibold text-[var(--ink)] leading-relaxed">
+                    {draft.assistantReply}
+                  </div>
                 </div>
               )}
 
-              <div className="flex items-center gap-2 pt-1">
-                <button
-                  onClick={() => {
-                    setStatus('idle');
-                    setDraft(null);
-                  }}
-                  className="px-4 py-3 rounded-xl text-xs font-bold"
-                  style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-                >
-                  Discard
-                </button>
-                <button
-                  onClick={handleConfirm}
-                  disabled={draft.actions.length === 0}
-                  className="flex-1 py-3 rounded-xl text-xs font-bold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 disabled:opacity-45"
-                  style={{ background: 'var(--emerald)', boxShadow: '0 6px 16px rgba(31,122,82,0.28)' }}
-                >
-                  <Check className="w-4 h-4" />
-                  Confirm &amp; Save Update
-                </button>
+              {/* Action Confirmation Card */}
+              <div
+                className="ms-card p-4 space-y-3"
+                style={{
+                  borderColor: 'rgba(229,163,43,0.55)',
+                  boxShadow: '0 10px 28px -8px rgba(229,163,43,0.2)'
+                }}
+              >
+                <div className="flex items-start justify-between gap-2">
+                  <div>
+                    <div className="text-xs font-telugu font-bold text-[var(--gold-deep)]">
+                      నేను ఇలా అర్థం చేసుకున్నాను
+                    </div>
+                    <div className="text-[11px] font-semibold text-[var(--ink-soft)]">
+                      Edit any value or reply below to adjust
+                    </div>
+                  </div>
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10px] font-bold shrink-0"
+                    style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                  >
+                    {draft.engineLabel} · {draft.confidence} · {draft.latencyLabel}
+                  </span>
+                </div>
+
+                <div className="rounded-xl px-3 py-2" style={{ background: 'var(--canvas)' }}>
+                  <div className="text-xs font-telugu font-semibold text-[var(--ink)]">"{draft.utterance}"</div>
+                  <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">{draft.englishGloss}</div>
+                </div>
+
+                {draft.actions.length === 0 ? (
+                  <div className="text-xs text-[var(--clay)] py-1">
+                    No direct action matched — tell me what to adjust below!
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    {draft.actions.map((act, i) => (
+                      <div
+                        key={act.id}
+                        className="rounded-xl p-2.5 flex items-start gap-2.5"
+                        style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={act.enabled}
+                          onChange={(e) => updateAction(i, { enabled: e.target.checked })}
+                          className="mt-1 accent-[#1F7A52] w-4 h-4 shrink-0"
+                        />
+                        <div className="flex-1 min-w-0 space-y-1">
+                          {act.type === 'delivery_off' && (
+                            <>
+                              <div className="text-xs font-bold truncate">{act.customerName}</div>
+                              <div className="text-[11px] text-[var(--clay)]">
+                                Mark OFF ({act.session || activeSession})
+                              </div>
+                            </>
+                          )}
+
+                          {(act.type === 'delivery_delta' || act.type === 'delivery_set') && (
+                            <>
+                              <div className="text-xs font-bold truncate">{act.customerName}</div>
+                              <div className="text-[11px] flex items-center gap-1.5 text-[var(--ink-soft)]">
+                                <span>{act.type === 'delivery_set' ? 'Set qty:' : 'Change:'}</span>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={act.type === 'delivery_set' ? act.qty ?? 1 : act.delta ?? 0.5}
+                                  onChange={(e) =>
+                                    updateAction(
+                                      i,
+                                      act.type === 'delivery_set'
+                                        ? { qty: parseFloat(e.target.value) || 0 }
+                                        : { delta: parseFloat(e.target.value) || 0.5 }
+                                    )
+                                  }
+                                  className="ai-chip-edit w-16 text-xs tabular outline-none"
+                                />
+                                <span>L ({act.session || activeSession})</span>
+                              </div>
+                            </>
+                          )}
+
+                          {act.type === 'yield_set' && (
+                            <>
+                              <div className="text-xs font-bold">
+                                Farm Milk Yield · {getShedName(data, act.shedId || 'shed1')}
+                              </div>
+                              <div className="flex items-center gap-2 text-[11px] text-[var(--ink-soft)]">
+                                <select
+                                  value={act.shedId || 'shed1'}
+                                  onChange={(e) => updateAction(i, { shedId: e.target.value as ExpenseShed })}
+                                  className="ai-chip-edit text-[11px] outline-none"
+                                >
+                                  <option value="shed1">{data.settings.sheds.shed1.name}</option>
+                                  <option value="shed2">{data.settings.sheds.shed2.name}</option>
+                                </select>
+                                <input
+                                  type="number"
+                                  step="0.5"
+                                  value={act.qty ?? 30}
+                                  onChange={(e) => updateAction(i, { qty: parseFloat(e.target.value) || 0 })}
+                                  className="ai-chip-edit w-16 text-xs tabular outline-none"
+                                />
+                                <span>L ({act.session || activeSession})</span>
+                              </div>
+                            </>
+                          )}
+
+                          {act.type === 'vaccine_log' && (
+                            <>
+                              <div className="text-xs font-bold">
+                                {act.animalTag} · {act.animalName}
+                              </div>
+                              <div className="text-[11px] text-[var(--emerald)]">
+                                Log {act.vaccineName} Done Today
+                              </div>
+                            </>
+                          )}
+
+                          {act.type === 'expense_add' && (
+                            <>
+                              <div className="flex items-center justify-between gap-1">
+                                <span className="text-xs font-bold">{act.category}</span>
+                                <select
+                                  value={act.shedId || 'shed1'}
+                                  onChange={(e) => updateAction(i, { shedId: e.target.value as ExpenseShed })}
+                                  className="ai-chip-edit text-[10px] outline-none"
+                                >
+                                  <option value="shed1">{data.settings.sheds.shed1.name}</option>
+                                  <option value="shed2">{data.settings.sheds.shed2.name}</option>
+                                  <option value="both">Both Sheds</option>
+                                </select>
+                              </div>
+                              <div className="text-[11px] flex items-center gap-1 text-[var(--ink-soft)]">
+                                <span>₹</span>
+                                <input
+                                  type="number"
+                                  step="50"
+                                  value={act.amount ?? 0}
+                                  onChange={(e) => updateAction(i, { amount: parseInt(e.target.value, 10) || 0 })}
+                                  className="ai-chip-edit w-20 text-xs tabular outline-none"
+                                />
+                                <span className="truncate">{act.note}</span>
+                              </div>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+
+                {/* Follow-up Correction Bar (Preserves context!) */}
+                <form onSubmit={handleFollowUpCorrection} className="flex items-center gap-1.5 pt-1">
+                  <input
+                    value={followUpInput}
+                    onChange={(e) => setFollowUpInput(e.target.value)}
+                    placeholder="Correct it (e.g. కాదు సాయంత్రం, 1 లీటర్)..."
+                    className="flex-1 px-3 py-2 rounded-xl text-xs font-telugu outline-none"
+                    style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                  />
+                  <button
+                    type="button"
+                    onClick={handleStartVoice}
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                    title="Speak follow-up correction"
+                  >
+                    <Mic className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="submit"
+                    className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0"
+                    style={{ background: 'var(--ink)', color: 'var(--porcelain)' }}
+                    title="Send follow-up"
+                  >
+                    <Send className="w-3.5 h-3.5" />
+                  </button>
+                </form>
+
+                <div className="flex items-center gap-2 pt-1">
+                  <button
+                    onClick={() => {
+                      setStatus('idle');
+                      setDraft(null);
+                    }}
+                    className="px-4 py-3 rounded-xl text-xs font-bold"
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+                  >
+                    Discard
+                  </button>
+                  <button
+                    onClick={handleConfirm}
+                    disabled={draft.actions.length === 0}
+                    className="flex-1 py-3 rounded-xl text-xs font-bold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 disabled:opacity-45"
+                    style={{ background: 'var(--emerald)', boxShadow: '0 6px 16px rgba(31,122,82,0.28)' }}
+                  >
+                    <Check className="w-4 h-4" />
+                    Confirm &amp; Save Update
+                  </button>
+                </div>
               </div>
             </div>
           )}
@@ -948,7 +1205,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                 <div>
                   <div className="text-xs font-bold">Tap Mic → Speak as Long as You Need</div>
                   <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">
-                    Stays open until you tap <strong>Done Speaking</strong> · Using <strong>{engineLabel}</strong>
+                    Stays open until <strong>Done Speaking</strong> · <strong>{engineBadge}</strong>
                   </div>
                 </div>
               </div>
@@ -960,7 +1217,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                 {TELUGU_SAMPLES.map((s, i) => (
                   <button
                     key={i}
-                    onClick={() => runSampleVoice(s.telugu)}
+                    onClick={() => void processTranscriptToActions(s.telugu, 'voice')}
                     className="w-full ms-card p-3 text-left flex items-center justify-between gap-2 transition-transform active:scale-[0.98]"
                   >
                     <div className="min-w-0">
@@ -1003,12 +1260,12 @@ export const AISheet: React.FC<AISheetProps> = ({
                 ))}
               </div>
               <button
-                onClick={handleParseText}
+                onClick={() => void processTranscriptToActions(textInput, 'text')}
                 className="w-full py-3 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5"
                 style={{ background: 'var(--ink)', color: 'var(--porcelain)' }}
               >
                 <Sparkles className="w-3.5 h-3.5 text-[var(--gold)]" />
-                Preview Changes →
+                {twoWayChatEnabled ? 'Send in Chat →' : 'Preview Actions →'}
               </button>
             </div>
           )}

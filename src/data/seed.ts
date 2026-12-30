@@ -248,7 +248,9 @@ export function createSeedFarmData(): FarmData {
       toggles: {
         voiceEnabled: true,
         cameraEnabled: true,
-        alwaysConfirm: true
+        alwaysConfirm: true,
+        useDecisionsRouter: true,
+        aiReplyEnabled: false
       },
       firebaseConfigJson: ''
     },

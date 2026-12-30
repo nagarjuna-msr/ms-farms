@@ -612,9 +612,11 @@ export function useFarmStore() {
               herd: nextHerd,
               expenses: nextExpenses,
               apiCostToday:
-                draft.engineLabel.includes('Gemini')
-                  ? +(prev.apiCostToday + 0.04).toFixed(2)
-                  : prev.apiCostToday
+                draft.engineLabel.includes('Decision-2')
+                  ? +(prev.apiCostToday + 0.01).toFixed(2)
+                  : draft.engineLabel.includes('Gemini')
+                    ? +(prev.apiCostToday + 0.04).toFixed(2)
+                    : prev.apiCostToday
             },
             entry: {
               source: draft.source,

@@ -329,6 +329,34 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                     />
                   </label>
                   <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
+                    <div>
+                      <div className="font-medium">Gemini Decision-2 Smart Router</div>
+                      <div className="text-[10px] text-[var(--ink-faint)]">0 output tokens · ~₹0.008/call for 85% commands</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={s.toggles.useDecisionsRouter !== false}
+                      onChange={(e) =>
+                        onUpdateSettings({ toggles: { ...s.toggles, useDecisionsRouter: e.target.checked } })
+                      }
+                      className="accent-[#1F7A52] w-4 h-4 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
+                    <div>
+                      <div className="font-medium">Two-Way Telugu AI Reply</div>
+                      <div className="text-[10px] text-[var(--ink-faint)]">AI replies warmly in Telugu alongside action card</div>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(s.toggles.aiReplyEnabled)}
+                      onChange={(e) =>
+                        onUpdateSettings({ toggles: { ...s.toggles, aiReplyEnabled: e.target.checked } })
+                      }
+                      className="accent-[#1F7A52] w-4 h-4 shrink-0"
+                    />
+                  </label>
+                  <label className="flex items-center justify-between text-xs pt-1 cursor-pointer">
                     <span className="font-medium">Always show Confirmation Card</span>
                     <input
                       type="checkbox"
@@ -336,7 +364,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                       onChange={(e) =>
                         onUpdateSettings({ toggles: { ...s.toggles, alwaysConfirm: e.target.checked } })
                       }
-                      className="accent-[#1F7A52] w-4 h-4"
+                      className="accent-[#1F7A52] w-4 h-4 shrink-0"
                     />
                   </label>
                 </div>
