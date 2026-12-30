@@ -1,6 +1,7 @@
 import type {
   AIDraft,
   AIProposedAction,
+  Customer,
   ExpenseCategory,
   ExpenseShed,
   FarmData,
@@ -53,13 +54,79 @@ function normalizeCategory(raw?: string): ExpenseCategory {
 }
 
 // =============================================================================
-// LIVE FARM SNAPSHOT & ZERO-COST LOCAL ANSWERS
+// LIGHTWEIGHT TELUGU-TO-LATIN PHONETIC HELPER (FOR OFFLINE CUSTOMER MATCHING)
 // =============================================================================
+const TE_CONSONANTS: Record<string, string> = {
+  'క': 'k', 'ఖ': 'kh', 'గ': 'g', 'ఘ': 'gh', 'చ': 'ch', 'ఛ': 'ch', 'జ': 'j', 'ఝ': 'jh',
+  'ట': 't', 'ఠ': 'th', 'డ': 'd', 'ఢ': 'dh', 'ణ': 'n', 'త': 't', 'థ': 'th', 'ద': 'd', 'ధ': 'dh',
+  'న': 'n', 'ప': 'p', 'ఫ': 'ph', 'బ': 'b', 'భ': 'bh', 'మ': 'm', 'య': 'y', 'ర': 'r', 'ల': 'l',
+  'ళ': 'l', 'వ': 'v', 'శ': 's', 'ష': 'sh', 'స': 's', 'హ': 'h', 'ఱ': 'r'
+};
+const TE_VOWELS: Record<string, string> = {
+  'అ': 'a', 'ఆ': 'a', 'ఇ': 'i', 'ఈ': 'i', 'ఉ': 'u', 'ఊ': 'u', 'ఎ': 'e', 'ఏ': 'e', 'ఐ': 'ai',
+  'ఒ': 'o', 'ఓ': 'o', 'ఔ': 'au', 'ా': 'a', 'ి': 'i', 'ీ': 'i', 'ు': 'u', 'ూ': 'u',
+  'ె': 'e', 'ే': 'e', 'ై': 'ai', 'ొ': 'o', 'ో': 'o', 'ౌ': 'au', 'ం': 'n', '్': ''
+};
+
+export function teluguToRoughLatin(input: string): string {
+  let out = '';
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i];
+    if (TE_CONSONANTS[ch]) {
+      out += TE_CONSONANTS[ch];
+      const next = input[i + 1];
+      if (!next || (!TE_VOWELS[next] && next !== '్')) out += 'a';
+    } else if (ch in TE_VOWELS) {
+      out += TE_VOWELS[ch];
+    } else {
+      out += ch.toLowerCase();
+    }
+  }
+  return out.replace(/[^a-z0-9\s]/g, ' ').replace(/\s+/g, ' ').trim();
+}
+
+function findCustomerOffline(text: string, customers: Customer[]): Customer | undefined {
+  const lower = text.toLowerCase();
+  const latin = teluguToRoughLatin(text);
+  const haystack = `${lower} ${latin}`;
+
+  return customers.find((c) => {
+    const full = c.name.toLowerCase();
+    const first = full.split(' ')[0];
+    if (haystack.includes(full)) return true;
+    if (first.length >= 4 && haystack.includes(first)) return true;
+    // Also check stem (first 5 chars of first name) for Telugu phonetic variations like mallikarjuna/mallikarjun
+    if (first.length >= 6 && haystack.includes(first.slice(0, 6))) return true;
+    return false;
+  });
+}
+
+// =============================================================================
+// LIVE FARM SNAPSHOT & CUSTOMER LEDGER FORMATTERS
+// =============================================================================
+export function formatCustomerLedgerReply(data: FarmData, customer: Customer): string {
+  const monthISO = currentMonthISO();
+  const bill = getCustomerMonthlyBill(data, customer, monthISO);
+  const shed = getShedName(data, customer.shedId);
+  const milkLabel = customer.milkType === 'buffalo' ? 'గేదె పాలు' : 'ఆవు పాలు';
+
+  return [
+    `**${customer.name}** (${shed} · ${customer.lane})`,
+    `• **పాలు:** ${milkLabel} (₹${bill.rate}/L) · రెగ్యులర్: ఉదయం ${customer.morningRegular}L, సాయంత్రం ${customer.eveningRegular}L`,
+    `• **ఈ నెల మొత్తం:** ${bill.totalLiters} L (${bill.offSessions} ఆఫ్ సెషన్లు)`,
+    `• **మొత్తం బిల్లు:** ${formatINR(bill.totalAmount)} · **కట్టినది:** ${formatINR(bill.paidAmount)}`,
+    bill.balanceDue > 0
+      ? `• **పెండింగ్ బాకీ:** **${formatINR(bill.balanceDue)}**`
+      : `• **స్టేటస్:** మొత్తం బిల్లు సెటిల్ అయ్యింది ✓ (బాకీ ₹0)`
+  ].join('\n');
+}
+
 export function buildLiveFarmSnapshotText(
   data: FarmData,
   activeDate: string,
   activeSession: SessionType,
-  activeShed: ShedFilter
+  activeShed: ShedFilter,
+  includeAllCustomersBilling = false
 ): string {
   const mAll = getSessionStats(data, activeDate, 'morning', 'all');
   const eAll = getSessionStats(data, activeDate, 'evening', 'all');
@@ -75,18 +142,23 @@ export function buildLiveFarmSnapshotText(
 
   const overdueAnimals = data.herd
     .filter((a) => getAnimalVaccineStatus(a).status !== 'clear')
-    .slice(0, 8)
+    .slice(0, 10)
     .map((a) => `${a.tag} ${a.name} (${getShedName(data, a.shedId)}, ${a.nextVaccineName}, ${getAnimalVaccineStatus(a).label})`)
     .join('; ');
 
-  const topDues = data.customers
+  const allBills = data.customers
     .filter((c) => c.active)
-    .map((c) => ({ name: c.name, shed: getShedName(data, c.shedId), due: getCustomerMonthlyBill(data, c, monthISO).balanceDue }))
-    .filter((x) => x.due > 0)
-    .sort((a, b) => b.due - a.due)
-    .slice(0, 6)
-    .map((x) => `${x.name} (${x.shed}): ${formatINR(x.due)}`)
-    .join(', ');
+    .map((c) => {
+      const b = getCustomerMonthlyBill(data, c, monthISO);
+      return { c, b };
+    });
+
+  const topDues = allBills
+    .filter((x) => x.b.balanceDue > 0)
+    .sort((a, b) => b.b.balanceDue - a.b.balanceDue)
+    .slice(0, 10)
+    .map((x) => `${x.c.name} (${getShedName(data, x.c.shedId)}): Due ${formatINR(x.b.balanceDue)} / Bill ${formatINR(x.b.totalAmount)}`)
+    .join('; ');
 
   const expByCat: Record<string, number> = {};
   for (const e of finAll.expenses) {
@@ -97,17 +169,30 @@ export function buildLiveFarmSnapshotText(
     .map(([k, v]) => `${k}: ${formatINR(v)}`)
     .join(', ');
 
-  return [
+  const lines = [
     `Date: ${activeDate} | Active session: ${activeSession} | Active view: ${getShedName(data, activeShed)}`,
     `Morning Delivery: ${mAll.delivered}L (${mAll.activeHomes}/${mAll.totalAssignedHomes} homes, ${mAll.offCount} off, Sales ${formatINR(mAll.revenue)})`,
     `Evening Delivery: ${eAll.delivered}L (${eAll.activeHomes}/${eAll.totalAssignedHomes} homes, ${eAll.offCount} off, Sales ${formatINR(eAll.revenue)})`,
-    `Shed Yields Today: ${data.settings.sheds.shed1.name} = ${s1M}L morning + ${s1E}L evening (${(s1M + s1E).toFixed(1)}L total); ${data.settings.sheds.shed2.name} = ${s2M}L morning + ${s2E}L evening (${(s2M + s2E).toFixed(1)}L total)`,
-    `Monthly P&L (${monthISO}) Combined: Income ${formatINR(finAll.totalRevenue)}, Expenses ${formatINR(finAll.totalExpenses)}, Net Profit ${formatINR(finAll.netProfit)}, Pending Dues ${formatINR(finAll.totalDue)}`,
-    `Monthly Shed Split: ${data.settings.sheds.shed1.name} Profit ${formatINR(finS1.netProfit)} (Rev ${formatINR(finS1.totalRevenue)}, Exp ${formatINR(finS1.totalExpenses)}) | ${data.settings.sheds.shed2.name} Profit ${formatINR(finS2.netProfit)} (Rev ${formatINR(finS2.totalRevenue)}, Exp ${formatINR(finS2.totalExpenses)})`,
-    `Expense Breakdown: ${expSummary || 'None'}`,
+    `Shed Yields Today: ${data.settings.sheds.shed1.name} = ${s1M}L morning + ${s1E}L evening (${(s1M + s1E).toFixed(1)}L); ${data.settings.sheds.shed2.name} = ${s2M}L morning + ${s2E}L evening (${(s2M + s2E).toFixed(1)}L)`,
+    `Monthly P&L (${monthISO}): Income ${formatINR(finAll.totalRevenue)}, Expenses ${formatINR(finAll.totalExpenses)}, Net Profit ${formatINR(finAll.netProfit)}, Total Pending Dues ${formatINR(finAll.totalDue)}`,
+    `Shed Split (${monthISO}): ${data.settings.sheds.shed1.name} Net ${formatINR(finS1.netProfit)} (Rev ${formatINR(finS1.totalRevenue)}, Exp ${formatINR(finS1.totalExpenses)}) | ${data.settings.sheds.shed2.name} Net ${formatINR(finS2.netProfit)} (Rev ${formatINR(finS2.totalRevenue)}, Exp ${formatINR(finS2.totalExpenses)})`,
+    `Expenses Breakdown: ${expSummary || 'None'}`,
     `Top Pending Dues: ${topDues || 'All settled'}`,
-    `Cattle & Vaccines: ${data.herd.length} total (${vac.overdue} overdue, ${vac.due} due soon). Details: ${overdueAnimals || 'All clear'}`
-  ].join('\n');
+    `Herd (${data.herd.length} cattle): ${vac.overdue} overdue, ${vac.due} due soon. Details: ${overdueAnimals || 'All clear'}`
+  ];
+
+  if (includeAllCustomersBilling) {
+    const compactRows = allBills
+      .slice(0, 100)
+      .map(
+        ({ c, b }) =>
+          `${c.name}|${c.shedId}|${c.phone}|${c.milkType}|${b.totalLiters}L|Bill:${b.totalAmount}|Paid:${b.paidAmount}|Due:${b.balanceDue}|Off:${b.offSessions}`
+      )
+      .join('\n');
+    lines.push(`\nALL CUSTOMERS BILLING (${monthISO}):\n${compactRows}`);
+  }
+
+  return lines.join('\n');
 }
 
 export function buildStaticTeluguHelpReply(data: FarmData): string {
@@ -116,12 +201,12 @@ export function buildStaticTeluguHelpReply(data: FarmData): string {
   return `నమస్కారం అండి! నేను మీ **MS Farms** అసిస్టెంట్. నేను ఈ పనులన్నీ మీ కోసం సెకన్లలో చేస్తాను:
 
 • **రోజువారీ పాలు & డెలివరీ:** "రవి గారికి ఈరోజు పాలు వద్దు", "లక్ష్మి గారికి అర లీటర్ ఎక్స్‌ట్రా"
+• **కస్టమర్ బాకీ & బిల్ వివరాలు:** "మల్లికార్జున ఎంత బాకీ ఉన్నాడు?", "ఎవరి దగ్గర ఎక్కువ బాకీ ఉంది?"
 • **రెండు షెడ్స్ పాల దిగుబడి:** "${s1} ఉదయం పాలు 38.5L", "${s2} సాయంత్రం పాలు 20L"
 • **ఖర్చులు & బిల్ స్కాన్:** "షెడ్ 2 దాణా ఖర్చు 2500" లేదా షాప్ బిల్ ఫోటో తీయండి
-• **పశువుల వ్యాక్సినేషన్:** "14 నంబర్ గేదెకు FMD టీకా వేశాను"
-• **అనాలసిస్ & ఇన్‌సైట్స్:** "ఈరోజు ఫామ్ సమ్మరీ చెప్పు", "షెడ్ 1 vs షెడ్ 2 కంపేర్ చెయ్", "ఎవరి దగ్గర బాకీ ఉంది?"
+• **పశువుల వ్యాక్సినేషన్ & అనాలసిస్:** "14 నంబర్ గేదెకు FMD టీకా", "షెడ్ 1 vs షెడ్ 2 కంపేర్ చెయ్"
 
-ఏదైనా కొత్త పేరు లేదా గేదె నంబర్ చెప్తే, మీ పర్మిషన్ తోనే కొత్తగా యాడ్ చేసి కొనసాగిస్తాను!`;
+మీరు ఏదైనా అడిగితే లైవ్ డేటాతో జవాబు చెప్తాను, మార్పు చెప్తే కన్ఫర్మ్ తీసుకునే సేవ్ చేస్తాను!`;
 }
 
 export function answerFarmQuestionLocally(
@@ -130,6 +215,12 @@ export function answerFarmQuestionLocally(
   activeDate: string,
   activeShed: ShedFilter
 ): string {
+  // First check if asking about a SPECIFIC customer!
+  const matchedCustomer = findCustomerOffline(query, data.customers.filter((c) => c.active));
+  if (matchedCustomer) {
+    return formatCustomerLedgerReply(data, matchedCustomer);
+  }
+
   const q = query.toLowerCase();
   const monthISO = currentMonthISO();
   const mStats = getSessionStats(data, activeDate, 'morning', activeShed);
@@ -139,13 +230,13 @@ export function answerFarmQuestionLocally(
   const fin = getMonthlyFinances(data, monthISO, activeShed);
   const vac = getHerdVaccineSummary(data, activeShed);
 
-  if (/(బాకీ|due|pending|బిల్|అప్పు|balance)/i.test(q)) {
+  if (/(బాకీ|due|pending|బిల్|అప్పు|balance|ఇవ్వాలి)/i.test(q)) {
     const top = data.customers
       .filter((c) => c.active && (activeShed === 'all' || c.shedId === activeShed))
       .map((c) => ({ name: c.name, due: getCustomerMonthlyBill(data, c, monthISO).balanceDue }))
       .filter((x) => x.due > 0)
       .sort((a, b) => b.due - a.due)
-      .slice(0, 5);
+      .slice(0, 6);
     if (top.length === 0) return `ఈ నెల అన్ని కస్టమర్ బిల్లులు సెటిల్ అయ్యాయి అండి! పెండింగ్ బాకీ ₹0.`;
     return `ఈ నెల మొత్తం పెండింగ్ బాకీ **${formatINR(fin.totalDue)}** అండి.\n\nఎక్కువ బాకీ ఉన్నవాళ్ళు:\n${top
       .map((x, i) => `${i + 1}. ${x.name} — **${formatINR(x.due)}**`)
@@ -165,7 +256,6 @@ export function answerFarmQuestionLocally(
   return `**${getShedName(data, activeShed)} — ఈరోజు సమ్మరీ:**\n• **ఉదయం:** డెలివరీ ${mStats.delivered} L (${mStats.activeHomes} ఇళ్లు, ${mStats.offCount} ఆఫ్) · షెడ్ 1: ${s1M}L, షెడ్ 2: ${s2M}L\n• **సాయంత్రం:** డెలివరీ ${eStats.delivered} L (${eStats.activeHomes} ఇళ్లు)\n• **ఈ నెల లాభం:** ${formatINR(fin.netProfit)} (ఆదాయం ${formatINR(fin.totalRevenue)} − ఖర్చులు ${formatINR(fin.totalExpenses)})\n• **పెండింగ్ బాకీ:** ${formatINR(fin.totalDue)} · **టీకా అలర్ట్స్:** ${vac.alertTotal}`;
 }
 
-// Helper: Extract likely spoken name/tag cleanly when entity isn't found in DB
 function extractSpokenEntityLabel(text: string, kind: 'customer' | 'cattle'): string {
   if (kind === 'cattle') {
     const numMatch = text.match(/(?:ms-?|#)?(\d{1,3})/i);
@@ -174,7 +264,7 @@ function extractSpokenEntityLabel(text: string, kind: 'customer' | 'cattle'): st
   }
   const cleaned = text
     .replace(
-      /(గారికి|గారి|ఈరోజు|రేపు|ఉదయం|సాయంత్రం|మార్నింగ్|పాలు|వద్దు|ఆఫ్|ఎక్స్‌ట్రా|తక్కువ|అర|లీటర్|లీటర్లు|ఇవ్వు|పెట్టు|ఆపెయ్యి|మార్చు|morning|evening|today|milk|off|skip|extra|less|half|liter|liters|for|to)/gi,
+      /(గారికి|గారి|ఈరోజు|రేపు|ఉదయం|సాయంత్రం|మార్నింగ్|పాలు|వద్దు|ఆఫ్|ఎక్స్‌ట్రా|తక్కువ|అర|లీటర్|లీటర్లు|ఇవ్వు|పెట్టు|ఆపెయ్యి|మార్చు|ఎంత|బాకీ|ఉన్నాడు|ఉంది|ఇవ్వాలి|morning|evening|today|milk|off|skip|extra|less|half|liter|liters|for|to|due|bill)/gi,
       ' '
     )
     .replace(/[0-9.,+\-?!]/g, ' ')
@@ -185,7 +275,7 @@ function extractSpokenEntityLabel(text: string, kind: 'customer' | 'cattle'): st
 }
 
 // =============================================================================
-// LANE 2B: PURE INSIGHT / ANALYTICAL CHAT (NO FORCED ACTION JSON SCHEMA!)
+// LANE 2B: PURE INSIGHT / ANALYTICAL / CONTEXTUAL CLARIFY LLM (FULL 75-CUSTOMER DATA!)
 // =============================================================================
 export async function callGeminiPureInsight(params: {
   apiKey: string;
@@ -202,18 +292,21 @@ export async function callGeminiPureInsight(params: {
     params.data,
     params.activeDate,
     params.activeSession,
-    params.activeShed
+    params.activeShed,
+    true // Include ALL 75 customers' billing & phone numbers so ANY specific customer question is 100% accurate!
   );
 
-  const systemPrompt = `You are MS Farms AI — a warm, smart, practical Telugu dairy farm advisor for a two-shed Indian dairy farm (${params.data.settings.sheds.shed1.name} & ${params.data.settings.sheds.shed2.name}).
-LIVE FARM METRICS RIGHT NOW:
+  const systemPrompt = `You are MS Farms AI — a warm, ultra-sharp Telugu dairy farm assistant for a two-shed farm (${params.data.settings.sheds.shed1.name} & ${params.data.settings.sheds.shed2.name}).
+
+COMPLETE LIVE FARM DATA RIGHT NOW:
 ${snapshot}
 
 INSTRUCTIONS:
-- Answer the owner's question, comparison, or analysis clearly and concisely in natural, polite Telugu (you can keep numbers and labels like ₹, L, MS Farms 1/2 clean).
-- Use the REAL numbers from LIVE FARM METRICS above — never invent numbers.
-- Use short bullet points with **bold** highlights where helpful so it's super easy to read on a phone.
-- Do NOT return JSON. Reply directly in natural conversational Telugu prose.`;
+1. Read the owner's question AND previous conversation history carefully.
+2. Answer directly, accurately, and warmly in natural Telugu using the REAL numbers from LIVE FARM DATA above.
+3. If the owner asks about a specific customer (dues, bill, liters, phone, shed, off days), look them up in ALL CUSTOMERS BILLING and give exact numbers.
+4. If the owner's message is genuinely unclear or ambiguous, do NOT give a generic menu — ask 1 short, specific clarifying question in Telugu directly related to what they just said!
+5. Keep replies concise, scannable (short bullets with **bold** numbers), and conversational. Plain Telugu prose only (NO JSON).`;
 
   const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
   for (const turn of (params.chatHistory || []).slice(-6)) {
@@ -229,15 +322,13 @@ INSTRUCTIONS:
       systemInstruction: { parts: [{ text: systemPrompt }] },
       contents,
       generationConfig: {
-        temperature: 0.35,
+        temperature: 0.3,
         thinkingConfig: { thinkingLevel: 'MINIMAL' }
       }
     })
   });
 
-  if (!res.ok) {
-    throw new Error(`Insight API HTTP ${res.status}`);
-  }
+  if (!res.ok) throw new Error(`Insight API HTTP ${res.status}`);
   const json = await res.json();
   const replyText = json?.candidates?.[0]?.content?.parts?.[0]?.text?.trim();
   const elapsed = ((performance.now() - start) / 1000).toFixed(1);
@@ -246,7 +337,7 @@ INSTRUCTIONS:
     lane: 'INSIGHT_OR_CHAT',
     source: params.source,
     utterance: params.text,
-    englishGloss: 'Farm Insight & Analysis',
+    englishGloss: 'Farm Insight & Answer',
     assistantReply: replyText || answerFarmQuestionLocally(params.text, params.data, params.activeDate, params.activeShed),
     engineLabel: 'Farm Insights AI',
     confidence: '97%',
@@ -257,7 +348,7 @@ INSTRUCTIONS:
 }
 
 // =============================================================================
-// 4-LANE COGNITIVE ROUTER — POWERED BY GEMINI DECISION 2 (0 OUTPUT TOKENS!)
+// 4-LANE COGNITIVE ROUTER — POWERED BY GEMINI DECISION 2 (VERIFIED LIVE!)
 // =============================================================================
 export async function run4LaneDecisionRouter(params: {
   apiKey: string;
@@ -272,7 +363,7 @@ export async function run4LaneDecisionRouter(params: {
 }): Promise<{ handled: boolean; draft?: AIDraft; escalateReason?: string }> {
   const start = performance.now();
 
-  // 0. HARD TAG GUARD: Exact cattle numbers (e.g. "35 నంబర్ గేదె", "MS-15") are checked against DB directly!
+  // 0. HARD TAG GUARD: Exact numbered cattle tags ("35 నంబర్ గేదె", "MS-15") checked deterministically against DB!
   const isVaccinePhrase = /(టీకా|వ్యాక్సిన్|vaccine|vac|fmd|hs|deworm|గేదె|ఆవు|దూడ|buffalo|cow|calf)/i.test(params.text);
   const explicitTagNum = params.text.match(/(?:ms-?|#|నంబర్\s*)(\d{1,3})|(\d{1,3})\s*(?:నంబర్|వ\s*గేదె|గేదె|ఆవు)/i);
   const rawTagDigits = explicitTagNum?.[1] || explicitTagNum?.[2];
@@ -294,7 +385,7 @@ export async function run4LaneDecisionRouter(params: {
           source: params.source,
           utterance: params.text,
           englishGloss: `Cattle ${normalizedTag} not found in herd`,
-          assistantReply: `**${normalizedTag}** మన పశువుల లిస్ట్‌లో లేదు అండి (మొత్తం ${params.data.herd.length} పశువులు ఉన్నాయి). దాన్ని కొత్తగా యాడ్ చేసి **${vacName}** నమోదు చేయమంటారా?`,
+          assistantReply: `**${normalizedTag}** మన పశువుల లిస్ట్‌లో లేదు అండి (ప్రస్తుతం ${params.data.herd.length} పశువులు ఉన్నాయి). దాన్ని కొత్తగా యాడ్ చేసి **${vacName}** నమోదు చేయమంటారా?`,
           engineLabel: '4-Lane Guard (₹0)',
           confidence: '100%',
           latencyLabel: '0.01s',
@@ -316,9 +407,9 @@ export async function run4LaneDecisionRouter(params: {
     }
   }
 
-  // Build closed-set criteria WITH explicit `none_or_new` escape hatch!
+  // Build closed-set criteria WITH `none_or_new` escape hatch (remember: each Decision-2 question is independent!)
   const custCriteria: Record<string, string> = {
-    none_or_new: 'No existing customer matches, OR the person named is NOT in this list'
+    none_or_new: 'No existing customer matches, OR the named person is NOT in this list'
   };
   for (const c of params.data.customers.filter((x) => x.active).slice(0, 250)) {
     custCriteria[c.id] = `${c.name} (${c.lane}, ${c.milkType})`;
@@ -331,56 +422,60 @@ export async function run4LaneDecisionRouter(params: {
     animalCriteria[a.id] = `${a.tag} ${a.name} (${a.type}, ${a.shedId})`;
   }
 
+  // Include last 1 assistant summary line if present so short follow-ups ("అతని బాకీ ఎంత?") have context!
+  const lastTurn = params.chatHistory?.length ? params.chatHistory[params.chatHistory.length - 1] : null;
+  const decisionInput =
+    lastTurn && params.text.length < 60
+      ? `Previous context: ${lastTurn.text.slice(0, 220)}\nCurrent owner message: ${params.text}`
+      : params.text;
+
   const body = {
     model: 'gemini-decision-2',
-    input: params.text,
+    input: decisionInput,
     questions: {
       top_intent: {
         type: 'choice',
-        instructions: 'Classify the user message into one high-level lane.',
+        instructions: 'Classify the current owner message.',
         criteria: {
-          log_action: 'Owner wants to record, update, skip, or log a farm entry (delivery, yield, vaccine, expense)',
-          insight_or_chat: 'Owner is greeting, asking what assistant can do, asking for farm stats/dues/summary, or asking for analysis/advice/comparison',
-          unclear: 'Incomplete, ambiguous, or missing what exact action to take (e.g. "change Ravi", "35 liters" without context)'
+          log_action: 'Owner wants to record, update, skip, or log a farm entry (delivery off/extra, yield, vaccine, expense)',
+          insight_or_chat: 'Owner is greeting, asking what assistant can do, asking how much a customer owes/bill/liters, asking farm summary/dues/vaccines, or asking for analysis/advice',
+          unclear: 'Incomplete action or genuinely ambiguous request (e.g. "change Ravi" without saying how)'
         }
       },
       insight_depth: {
         type: 'choice',
-        instructions: 'If insight_or_chat, is it a simple lookup/help or deep analytical advice?',
+        instructions: 'If insight_or_chat, which kind of answer is needed?',
         criteria: {
           general_help: 'Greeting or asking what the assistant can help with / how to use',
-          instant_summary: 'Simple lookup: today milk summary, pending dues list, or upcoming vaccines list',
-          deep_analytical: 'Comparison (Shed 1 vs Shed 2), trend analysis, expense breakdown, profit advice, or open-ended farm question'
+          customer_lookup: 'Asking about a SPECIFIC customer balance, due, bill, liters, or phone number',
+          instant_summary: 'Asking overall today milk summary, top dues list, or upcoming vaccines list',
+          deep_analytical: 'Comparison (Shed 1 vs Shed 2), profit advice, expense analysis, or any open-ended farm question'
         }
       },
       is_multi_action: {
         type: 'noul',
-        instructions: 'Does this request MORE THAN ONE distinct farm update in a single message?'
+        instructions: 'Does the current owner message request MORE THAN ONE distinct write action?'
       },
       action: {
         type: 'choice',
-        instructions: 'If log_action (or partial action), what single farm action is intended?',
+        instructions: 'If the owner wants to WRITE/CHANGE farm data, which single action? Choose none if they are only asking a question.',
         criteria: {
           delivery_off: 'A customer skips milk / off / no milk today',
           delivery_delta: 'A customer wants extra or less milk (+0.5L, -0.5L, +1L, etc)',
           yield_set: 'Logging total milk collected or produced at a farm shed',
           vaccine_log: 'Recording a vaccination given to a buffalo, cow, or calf',
           expense_add: 'Logging a farm expense (feed, fodder, vet, power, repair)',
-          none: 'No specific action or action type is ambiguous'
+          none: 'Not a write action (e.g. asking a question, checking balance, or unclear)'
         }
-      },
-      entity_exists: {
-        type: 'noul',
-        instructions: 'If a customer name or animal tag/name is mentioned, does that EXACT person or animal exist in the provided choices list?'
       },
       customer: {
         type: 'choice',
-        instructions: 'Which customer from the list matches? Choose none_or_new if the named person is NOT in the list.',
+        instructions: 'Which customer from the list is mentioned in the current message (match Telugu phonetics too)? Choose none_or_new if not in list.',
         criteria: custCriteria
       },
       animal: {
         type: 'choice',
-        instructions: 'Which animal from the list matches? Choose none_or_new if the tag/name is NOT in the list.',
+        instructions: 'Which animal from the list is mentioned? Choose none_or_new if not in list.',
         criteria: animalCriteria
       },
       shed: {
@@ -461,11 +556,18 @@ export async function run4LaneDecisionRouter(params: {
   const insightDepth = ans.insight_depth?.choice as string | undefined;
   const actChoice = ans.action?.choice as string | undefined;
   const actP = Number(ans.action?.confidence ?? 0);
-  const entityExistsP = Number(ans.entity_exists?.noul ?? 1);
   const isMultiP = Number(ans.is_multi_action?.noul ?? 0);
 
-  // ==================== LANE 2: INSIGHT_OR_CHAT ====================
-  if (topIntent === 'insight_or_chat' && topIntentP >= 0.58) {
+  const getTopCandidates = (probs?: Record<string, number>) => {
+    if (!probs) return [];
+    return Object.entries(probs)
+      .filter(([k]) => k !== 'none_or_new')
+      .sort((a, b) => b[1] - a[1]);
+  };
+
+  // ==================== LANE 2: INSIGHT / CUSTOMER LOOKUP / CHAT ====================
+  // Triggered cleanly whenever action is 'none' AND top_intent is 'insight_or_chat'!
+  if (topIntent === 'insight_or_chat' && topIntentP >= 0.55 && (actChoice === 'none' || actP < 0.72)) {
     if (insightDepth === 'general_help') {
       return {
         handled: true,
@@ -484,6 +586,63 @@ export async function run4LaneDecisionRouter(params: {
       };
     }
 
+    // Specific Customer Balance / Bill Lookup (e.g. "మల్లికార్జున ఎంత బాకీ ఉన్నాడు?") — 0 OUTPUT TOKENS!
+    if (insightDepth === 'customer_lookup') {
+      const custChoice = ans.customer?.choice as string | undefined;
+      const custConf = Number(ans.customer?.confidence ?? 0);
+      if (custChoice && custChoice !== 'none_or_new' && custConf >= 0.55) {
+        const cust = params.data.customers.find((c) => c.id === custChoice);
+        if (cust) {
+          return {
+            handled: true,
+            draft: {
+              lane: 'INSIGHT_OR_CHAT',
+              source: params.source,
+              utterance: params.text,
+              englishGloss: `${cust.name} billing details`,
+              assistantReply: formatCustomerLedgerReply(params.data, cust),
+              engineLabel: 'Decision-2 · Lookup (0 out)',
+              confidence: `${Math.round(custConf * 100)}%`,
+              latencyLabel: `${elapsed}s`,
+              outputTokens: 0,
+              actions: []
+            }
+          };
+        }
+      }
+      // Customer mentioned in question wasn't in DB -> friendly Telugu answer + near-matches!
+      const spoken = extractSpokenEntityLabel(params.text, 'customer');
+      const nearChips: QuickChoiceChip[] = getTopCandidates(ans.customer?.probabilities)
+        .filter(([, p]) => p >= 0.12)
+        .slice(0, 2)
+        .map(([cid]) => {
+          const c = params.data.customers.find((x) => x.id === cid)!;
+          return {
+            id: makeChipId(),
+            label: `${c.name} బిల్ చూపించు`,
+            sublabel: getShedName(params.data, c.shedId),
+            kind: 'send_prompt' as const,
+            promptText: `${c.name} ఎంత బాకీ ఉన్నాడు?`
+          };
+        });
+      return {
+        handled: true,
+        draft: {
+          lane: 'ENTITY_NOT_FOUND',
+          source: params.source,
+          utterance: params.text,
+          englishGloss: `"${spoken}" not found`,
+          assistantReply: `**"${spoken}"** పేరుతో మన కస్టమర్ లిస్ట్‌లో ఎవరూ లేరు అండి. ${nearChips.length ? 'వీరిలో ఎవరైనానా?' : 'కస్టమర్ పేరు ఒకసారి చెక్ చేసి అడగండి!'}`,
+          engineLabel: 'Decision-2 · Lookup (0 out)',
+          confidence: `${Math.round(topIntentP * 100)}%`,
+          latencyLabel: `${elapsed}s`,
+          outputTokens: 0,
+          actions: [],
+          chips: nearChips.length ? nearChips : undefined
+        }
+      };
+    }
+
     if (insightDepth === 'instant_summary' && !params.includeWarmReply) {
       return {
         handled: true,
@@ -493,7 +652,7 @@ export async function run4LaneDecisionRouter(params: {
           utterance: params.text,
           englishGloss: 'Live farm report',
           assistantReply: answerFarmQuestionLocally(params.text, params.data, params.activeDate, params.activeShed),
-          engineLabel: 'Decision-2 · Live (₹0)',
+          engineLabel: 'Decision-2 · Live (0 out)',
           confidence: `${Math.round(topIntentP * 100)}%`,
           latencyLabel: `${elapsed}s`,
           outputTokens: 0,
@@ -502,7 +661,7 @@ export async function run4LaneDecisionRouter(params: {
       };
     }
 
-    // Deep analytical / comparison / advisory question -> Dedicated Pure Insight LLM (NO action schema!)
+    // Deep analytical / comparison / advisory question -> Pure Insight LLM (FULL 75-customer billing data!)
     try {
       const insightDraft = await callGeminiPureInsight({
         apiKey: params.apiKey,
@@ -535,7 +694,7 @@ export async function run4LaneDecisionRouter(params: {
   }
 
   // Multi-action command -> Escalate cleanly to Flash-Lite multi-action extractor
-  if (isMultiP >= 0.58) {
+  if (isMultiP >= 0.58 && actChoice !== 'none') {
     return { handled: false, escalateReason: 'Multi-action command' };
   }
 
@@ -552,24 +711,18 @@ export async function run4LaneDecisionRouter(params: {
       ? 'shed1'
       : params.activeShed;
 
-  // Helper: sort Decision-2 choice probabilities excluding `none_or_new`
-  const getTopCandidates = (probs?: Record<string, number>) => {
-    if (!probs) return [];
-    return Object.entries(probs)
-      .filter(([k]) => k !== 'none_or_new')
-      .sort((a, b) => b[1] - a[1]);
-  };
-
-  // ==================== LANE 1 vs LANE 3 vs LANE 4 FOR CUSTOMER ACTIONS ====================
-  if (actChoice === 'delivery_off' || actChoice === 'delivery_delta') {
+  // ==================== LANE 1 & LANE 3 FOR CUSTOMER WRITE ACTIONS ====================
+  // Notice: we rely on `customer.choice !== 'none_or_new'` + `customer.confidence` + top-2 margin (NOT a separate blind noul!)
+  if ((actChoice === 'delivery_off' || actChoice === 'delivery_delta') && actP >= 0.65) {
     const cProbs = getTopCandidates(ans.customer?.probabilities);
     const top1 = cProbs[0];
     const top2 = cProbs[1];
     const topChoice = ans.customer?.choice as string | undefined;
+    const noneProb = Number(ans.customer?.probabilities?.['none_or_new'] ?? 0);
     const margin = top1 && top2 ? top1[1] - top2[1] : top1 ? top1[1] : 0;
 
-    // LANE 4: ENTITY_NOT_FOUND — customer is NOT in our list!
-    if (topChoice === 'none_or_new' || entityExistsP < 0.55 || !top1 || top1[1] < 0.45) {
+    // LANE 3A: ENTITY_NOT_FOUND — Decision-2 chose `none_or_new` or low customer probability!
+    if (topChoice === 'none_or_new' || noneProb >= 0.45 || !top1 || top1[1] < 0.5) {
       const spokenName = extractSpokenEntityLabel(params.text, 'customer');
       const carriedDelta =
         actChoice === 'delivery_delta' && ans.delta_choice?.choice && ans.delta_choice.choice !== 'other'
@@ -621,15 +774,20 @@ export async function run4LaneDecisionRouter(params: {
         carriedDelta
       });
 
+      const hasMultipleRealMatches = noneProb < 0.3 && nearChips.length >= 3; // 2 near matches + 1 create chip
       return {
         handled: true,
         draft: {
-          lane: 'ENTITY_NOT_FOUND',
+          lane: hasMultipleRealMatches ? 'AMBIGUOUS_CLARIFY' : 'ENTITY_NOT_FOUND',
           source: params.source,
           utterance: params.text,
-          englishGloss: `"${spokenName}" not found in customers`,
-          assistantReply: `**"${spokenName}"** మన కస్టమర్ లిస్ట్‌లో లేరు అండి. మీ ఉద్దేశం వీరిలో ఎవరైనానా, లేక కొత్త కస్టమర్‌గా యాడ్ చేయమంటారా?`,
-          engineLabel: 'Decision-2 · Guard (0 out)',
+          englishGloss: hasMultipleRealMatches
+            ? `Multiple customers match "${spokenName}"`
+            : `"${spokenName}" not found in customers`,
+          assistantReply: hasMultipleRealMatches
+            ? `**"${spokenName}"** పేరుతో మన లిస్ట్‌లో ఒకరికంటే ఎక్కువమంది ఉన్నారు అండి — ఎవరి గురించి చెప్తున్నారు?`
+            : `**"${spokenName}"** మన కస్టమర్ లిస్ట్‌లో లేరు అండి. ${nearChips.length > 1 ? 'మీ ఉద్దేశం వీరిలో ఎవరైనానా, లేక కొత్త కస్టమర్‌గా యాడ్ చేయమంటారా?' : 'కొత్త కస్టమర్‌గా యాడ్ చేసి కొనసాగించమంటారా?'}`,
+          engineLabel: hasMultipleRealMatches ? 'Decision-2 · Clarify (0 out)' : 'Decision-2 · Missing Var (0 out)',
           confidence: `${Math.round(actP * 100)}%`,
           latencyLabel: `${elapsed}s`,
           outputTokens: 0,
@@ -639,7 +797,7 @@ export async function run4LaneDecisionRouter(params: {
       };
     }
 
-    // LANE 3: THIN MARGIN — two real customers are very close (within 0.15)
+    // LANE 4: THIN MARGIN between two real customers
     if (top2 && margin < 0.15) {
       const candidates = [top1[0], top2[0]]
         .map((cid) => params.data.customers.find((c) => c.id === cid))
@@ -668,7 +826,7 @@ export async function run4LaneDecisionRouter(params: {
             kind: 'resolved_action',
             action:
               actChoice === 'delivery_off'
-                ? {
+                ? ({
                     id: makeActionId(),
                     enabled: true,
                     type: 'delivery_off',
@@ -676,8 +834,8 @@ export async function run4LaneDecisionRouter(params: {
                     session: chosenSession,
                     customerId: c.id,
                     customerName: c.name
-                  }
-                : {
+                  } as AIProposedAction)
+                : ({
                     id: makeActionId(),
                     enabled: true,
                     type: 'delivery_delta',
@@ -686,13 +844,13 @@ export async function run4LaneDecisionRouter(params: {
                     customerId: c.id,
                     customerName: c.name,
                     delta: dVal
-                  }
+                  } as AIProposedAction)
           }))
         }
       };
     }
 
-    // Customer clearly resolved!
+    // LANE 1: Clear Customer + Clear Action!
     const cust = params.data.customers.find((c) => c.id === top1[0]);
     if (cust) {
       if (actChoice === 'delivery_off') {
@@ -725,7 +883,6 @@ export async function run4LaneDecisionRouter(params: {
         };
       }
 
-      // delivery_delta
       const dStr = ans.delta_choice?.choice;
       if (dStr && dStr !== 'other') {
         const delta = parseFloat(dStr);
@@ -759,7 +916,7 @@ export async function run4LaneDecisionRouter(params: {
         };
       }
 
-      // LANE 3B: Action (delivery_delta) & Customer are clear, but QUANTITY variable is missing!
+      // LANE 3B: Missing delta quantity
       return {
         handled: true,
         draft: {
@@ -794,14 +951,15 @@ export async function run4LaneDecisionRouter(params: {
     }
   }
 
-  // ==================== VACCINE ACTION (LANE 1 vs LANE 4) ====================
-  if (actChoice === 'vaccine_log') {
+  // ==================== VACCINE ACTION ====================
+  if (actChoice === 'vaccine_log' && actP >= 0.65) {
     const aProbs = getTopCandidates(ans.animal?.probabilities);
     const top1 = aProbs[0];
     const topChoice = ans.animal?.choice as string | undefined;
+    const noneProb = Number(ans.animal?.probabilities?.['none_or_new'] ?? 0);
     const vChoice = ans.vaccine_name?.choice;
 
-    if (topChoice === 'none_or_new' || entityExistsP < 0.55 || !top1 || top1[1] < 0.45) {
+    if (topChoice === 'none_or_new' || noneProb >= 0.45 || !top1 || top1[1] < 0.5) {
       const spokenTag = extractSpokenEntityLabel(params.text, 'cattle');
       const vacName = vChoice && vChoice !== 'default_next' ? vChoice : 'FMD Booster';
       const nearChips: QuickChoiceChip[] = aProbs
@@ -845,7 +1003,7 @@ export async function run4LaneDecisionRouter(params: {
           utterance: params.text,
           englishGloss: `Cattle "${spokenTag}" not in herd`,
           assistantReply: `**${spokenTag}** మన పశువుల లిస్ట్‌లో కనిపించలేదు అండి. వీరిలో ఏదైనానా, లేక కొత్తగా యాడ్ చేయమంటారా?`,
-          engineLabel: 'Decision-2 · Guard (0 out)',
+          engineLabel: 'Decision-2 · Missing Var (0 out)',
           confidence: `${Math.round(actP * 100)}%`,
           latencyLabel: `${elapsed}s`,
           outputTokens: 0,
@@ -889,8 +1047,8 @@ export async function run4LaneDecisionRouter(params: {
     }
   }
 
-  // ==================== YIELD ACTION (WITH MISSING-SHED & MISSING-LITERS!) ====================
-  if (actChoice === 'yield_set') {
+  // ==================== YIELD ACTION ====================
+  if (actChoice === 'yield_set' && actP >= 0.65) {
     const withoutShed = params.text.replace(/(?:shed|farms?|షెడ్)\s*[12]/gi, ' ');
     const litMatch = withoutShed.match(/(\d+(?:\.\d+)?)/);
     if (!litMatch) {
@@ -925,73 +1083,71 @@ export async function run4LaneDecisionRouter(params: {
         }
       };
     }
-    if (litMatch) {
-      const qty = parseFloat(litMatch[1]);
-      // LANE 3: If shed wasn't mentioned AND user is currently in "All Farms" view -> ask 1-tap shed chip!
-      if (!shedExplicit && params.activeShed === 'all') {
-        return {
-          handled: true,
-          draft: {
-            lane: 'AMBIGUOUS_CLARIFY',
-            source: params.source,
-            utterance: params.text,
-            englishGloss: `Select shed for ${qty} L yield`,
-            assistantReply: `**${qty} లీటర్ల** పాలు ఏ షెడ్ లో నోట్ చేయాలి అండి?`,
-            engineLabel: 'Decision-2 · Clarify',
-            confidence: `${Math.round(actP * 100)}%`,
-            latencyLabel: `${elapsed}s`,
-            outputTokens: 0,
-            actions: [],
-            chips: (['shed1', 'shed2'] as const).map((sid) => ({
-              id: makeChipId(),
-              label: params.data.settings.sheds[sid].name,
-              sublabel: `${chosenSession === 'morning' ? 'Morning' : 'Evening'} · ${qty} L`,
-              kind: 'resolved_action',
-              action: {
-                id: makeActionId(),
-                enabled: true,
-                type: 'yield_set',
-                shedId: sid,
-                session: chosenSession,
-                qty
-              }
-            }))
-          }
-        };
-      }
 
-      const targetShed: ExpenseShed = chosenShed === 'shed2' ? 'shed2' : 'shed1';
+    const qty = parseFloat(litMatch[1]);
+    if (!shedExplicit && params.activeShed === 'all') {
       return {
         handled: true,
         draft: {
-          lane: 'DIRECT_ACTION',
+          lane: 'AMBIGUOUS_CLARIFY',
           source: params.source,
           utterance: params.text,
-          englishGloss: `${params.data.settings.sheds[targetShed].name} ${chosenSession} yield: ${qty} L`,
-          assistantReply: params.includeWarmReply
-            ? `సరే అండి! **${params.data.settings.sheds[targetShed].name}** లో ${chosenSession === 'morning' ? 'ఉదయం' : 'సాయంత్రం'} **${qty} L** పాలు నోట్ చేస్తున్నాను — Confirm కొట్టండి!`
-            : undefined,
-          engineLabel: 'Decision-2 (0 out)',
+          englishGloss: `Select shed for ${qty} L yield`,
+          assistantReply: `**${qty} లీటర్ల** పాలు ఏ షెడ్ లో నోట్ చేయాలి అండి?`,
+          engineLabel: 'Decision-2 · Missing Shed',
           confidence: `${Math.round(actP * 100)}%`,
           latencyLabel: `${elapsed}s`,
           outputTokens: 0,
-          actions: [
-            {
+          actions: [],
+          chips: (['shed1', 'shed2'] as const).map((sid) => ({
+            id: makeChipId(),
+            label: params.data.settings.sheds[sid].name,
+            sublabel: `${chosenSession === 'morning' ? 'Morning' : 'Evening'} · ${qty} L`,
+            kind: 'resolved_action',
+            action: {
               id: makeActionId(),
               enabled: true,
               type: 'yield_set',
-              shedId: targetShed,
+              shedId: sid,
               session: chosenSession,
               qty
             }
-          ]
+          }))
         }
       };
     }
+
+    const targetShed: ExpenseShed = chosenShed === 'shed2' ? 'shed2' : 'shed1';
+    return {
+      handled: true,
+      draft: {
+        lane: 'DIRECT_ACTION',
+        source: params.source,
+        utterance: params.text,
+        englishGloss: `${params.data.settings.sheds[targetShed].name} ${chosenSession} yield: ${qty} L`,
+        assistantReply: params.includeWarmReply
+          ? `సరే అండి! **${params.data.settings.sheds[targetShed].name}** లో ${chosenSession === 'morning' ? 'ఉదయం' : 'సాయంత్రం'} **${qty} L** పాలు నోట్ చేస్తున్నాను — Confirm కొట్టండి!`
+          : undefined,
+        engineLabel: 'Decision-2 (0 out)',
+        confidence: `${Math.round(actP * 100)}%`,
+        latencyLabel: `${elapsed}s`,
+        outputTokens: 0,
+        actions: [
+          {
+            id: makeActionId(),
+            enabled: true,
+            type: 'yield_set',
+            shedId: targetShed,
+            session: chosenSession,
+            qty
+          }
+        ]
+      }
+    };
   }
 
-  // ==================== EXPENSE ACTION (WITH MISSING-SHED & MISSING-AMOUNT!) ====================
-  if (actChoice === 'expense_add') {
+  // ==================== EXPENSE ACTION ====================
+  if (actChoice === 'expense_add' && actP >= 0.65) {
     const withoutShed = params.text.replace(/(?:shed|farms?|షెడ్)\s*[12]/gi, ' ');
     const amtMatch = withoutShed.match(/(\d{2,6})/);
     const cat = normalizeCategory(ans.expense_category?.choice);
@@ -1027,81 +1183,80 @@ export async function run4LaneDecisionRouter(params: {
         }
       };
     }
-    if (amtMatch) {
-      const amount = parseInt(amtMatch[1], 10);
 
-      if (!shedExplicit && params.activeShed === 'all') {
-        return {
-          handled: true,
-          draft: {
-            lane: 'AMBIGUOUS_CLARIFY',
-            source: params.source,
-            utterance: params.text,
-            englishGloss: `Select shed for ${formatINR(amount)} ${cat}`,
-            assistantReply: `**${formatINR(amount)} (${cat})** ఖర్చు ఏ షెడ్ కి వేయాలి అండి?`,
-            engineLabel: 'Decision-2 · Clarify',
-            confidence: `${Math.round(actP * 100)}%`,
-            latencyLabel: `${elapsed}s`,
-            outputTokens: 0,
-            actions: [],
-            chips: (
-              [
-                { id: 'shed1', label: params.data.settings.sheds.shed1.name },
-                { id: 'shed2', label: params.data.settings.sheds.shed2.name },
-                { id: 'both', label: 'Both Sheds' }
-              ] as const
-            ).map((s) => ({
-              id: makeChipId(),
-              label: s.label,
-              sublabel: `${cat} · ${formatINR(amount)}`,
-              kind: 'resolved_action',
-              action: {
-                id: makeActionId(),
-                enabled: true,
-                type: 'expense_add',
-                shedId: s.id,
-                category: cat,
-                amount,
-                note: params.text
-              }
-            }))
-          }
-        };
-      }
-
+    const amount = parseInt(amtMatch[1], 10);
+    if (!shedExplicit && params.activeShed === 'all') {
       return {
         handled: true,
         draft: {
-          lane: 'DIRECT_ACTION',
+          lane: 'AMBIGUOUS_CLARIFY',
           source: params.source,
           utterance: params.text,
-          englishGloss: `Add ${formatINR(amount)} ${cat} (${getShedName(params.data, chosenShed)})`,
-          assistantReply: params.includeWarmReply
-            ? `సరే అండి! **${getShedName(params.data, chosenShed)}** కి **${formatINR(amount)}** (${cat}) ఖర్చు రెడీ చేశాను — Confirm కొట్టండి!`
-            : undefined,
-          engineLabel: 'Decision-2 (0 out)',
+          englishGloss: `Select shed for ${formatINR(amount)} ${cat}`,
+          assistantReply: `**${formatINR(amount)} (${cat})** ఖర్చు ఏ షెడ్ కి వేయాలి అండి?`,
+          engineLabel: 'Decision-2 · Missing Shed',
           confidence: `${Math.round(actP * 100)}%`,
           latencyLabel: `${elapsed}s`,
           outputTokens: 0,
-          actions: [
-            {
+          actions: [],
+          chips: (
+            [
+              { id: 'shed1', label: params.data.settings.sheds.shed1.name },
+              { id: 'shed2', label: params.data.settings.sheds.shed2.name },
+              { id: 'both', label: 'Both Sheds' }
+            ] as const
+          ).map((s) => ({
+            id: makeChipId(),
+            label: s.label,
+            sublabel: `${cat} · ${formatINR(amount)}`,
+            kind: 'resolved_action',
+            action: {
               id: makeActionId(),
               enabled: true,
               type: 'expense_add',
-              shedId: chosenShed,
+              shedId: s.id,
               category: cat,
               amount,
               note: params.text
             }
-          ]
+          }))
         }
       };
     }
+
+    return {
+      handled: true,
+      draft: {
+        lane: 'DIRECT_ACTION',
+        source: params.source,
+        utterance: params.text,
+        englishGloss: `Add ${formatINR(amount)} ${cat} (${getShedName(params.data, chosenShed)})`,
+        assistantReply: params.includeWarmReply
+          ? `సరే అండి! **${getShedName(params.data, chosenShed)}** కి **${formatINR(amount)}** (${cat}) ఖర్చు రెడీ చేశాను — Confirm కొట్టండి!`
+          : undefined,
+        engineLabel: 'Decision-2 (0 out)',
+        confidence: `${Math.round(actP * 100)}%`,
+        latencyLabel: `${elapsed}s`,
+        outputTokens: 0,
+        actions: [
+          {
+            id: makeActionId(),
+            enabled: true,
+            type: 'expense_add',
+            shedId: chosenShed,
+            category: cat,
+            amount,
+            note: params.text
+          }
+        ]
+      }
+    };
   }
 
-  // ==================== LANE 3: AMBIGUOUS CUSTOMER ACTION (e.g. "రవి గారిది మార్చు") ====================
+  // ==================== LANE 4: AMBIGUOUS CUSTOMER ACTION (e.g. "రవి గారిది మార్చు") ====================
   const cTop = getTopCandidates(ans.customer?.probabilities)[0];
-  if (cTop && cTop[1] >= 0.6 && entityExistsP >= 0.55) {
+  const custChoice = ans.customer?.choice as string | undefined;
+  if (custChoice && custChoice !== 'none_or_new' && cTop && cTop[1] >= 0.65) {
     const cust = params.data.customers.find((c) => c.id === cTop[0]);
     if (cust) {
       return {
@@ -1110,8 +1265,8 @@ export async function run4LaneDecisionRouter(params: {
           lane: 'AMBIGUOUS_CLARIFY',
           source: params.source,
           utterance: params.text,
-          englishGloss: `Clarify action for ${cust.name}`,
-          assistantReply: `**${cust.name}** గారికి ఈరోజు (${chosenSession === 'morning' ? 'ఉదయం' : 'సాయంత్రం'}) ఏం మార్చాలి అండి?`,
+          englishGloss: `Clarify for ${cust.name}`,
+          assistantReply: `**${cust.name}** గారి గురించి ఏం చేయాలి అండి?`,
           engineLabel: 'Decision-2 · Clarify',
           confidence: `${Math.round(cTop[1] * 100)}%`,
           latencyLabel: `${elapsed}s`,
@@ -1120,8 +1275,15 @@ export async function run4LaneDecisionRouter(params: {
           chips: [
             {
               id: makeChipId(),
+              label: `${cust.name} బాకీ / బిల్ చూపించు`,
+              sublabel: 'Check monthly balance',
+              kind: 'send_prompt',
+              promptText: `${cust.name} ఎంత బాకీ ఉన్నాడు?`
+            },
+            {
+              id: makeChipId(),
               label: 'ఈరోజు Off పెట్టు',
-              sublabel: 'Skip delivery',
+              sublabel: `${chosenSession} delivery`,
               kind: 'resolved_action',
               action: {
                 id: makeActionId(),
@@ -1136,7 +1298,7 @@ export async function run4LaneDecisionRouter(params: {
             {
               id: makeChipId(),
               label: '+0.5 L ఎక్స్‌ట్రా',
-              sublabel: 'Add half liter',
+              sublabel: `${chosenSession} delivery`,
               kind: 'resolved_action',
               action: {
                 id: makeActionId(),
@@ -1148,22 +1310,6 @@ export async function run4LaneDecisionRouter(params: {
                 customerName: cust.name,
                 delta: 0.5
               }
-            },
-            {
-              id: makeChipId(),
-              label: '−0.5 L తగ్గించు',
-              sublabel: 'Reduce half liter',
-              kind: 'resolved_action',
-              action: {
-                id: makeActionId(),
-                enabled: true,
-                type: 'delivery_delta',
-                shedId: cust.shedId,
-                session: chosenSession,
-                customerId: cust.id,
-                customerName: cust.name,
-                delta: -0.5
-              }
             }
           ]
         }
@@ -1171,31 +1317,24 @@ export async function run4LaneDecisionRouter(params: {
     }
   }
 
-  // Fallback for truly unclear inputs: escalate to Flash-Lite if chat history exists, OR give helpful clarify chips!
-  if (params.chatHistory && params.chatHistory.length > 0) {
-    return { handled: false, escalateReason: 'Follow-up turn needs chat history' };
-  }
-
-  return {
-    handled: true,
-    draft: {
-      lane: 'AMBIGUOUS_CLARIFY',
+  // ==================== SMART ESCALATION (NEVER DUMP A GENERIC CANNED MENU!) ====================
+  // Anything Decision-2 couldn't decisively classify escalates cleanly to Gemini Pure Insight
+  // with full 75-customer billing data + conversation memory so the AI gives a smart, contextual answer!
+  try {
+    const smartReply = await callGeminiPureInsight({
+      apiKey: params.apiKey,
+      data: params.data,
+      activeDate: params.activeDate,
+      activeSession: params.activeSession,
+      activeShed: params.activeShed,
+      text: params.text,
       source: params.source,
-      utterance: params.text,
-      englishGloss: 'Choose what you want to do',
-      assistantReply: `దీనికి మీరు ఏ పని చేయాలనుకుంటున్నారు అండి? కింద ఉన్న వాటిలో ఒకటి ఎంచుకోండి లేదా క్లియర్‌గా చెప్పండి:`,
-      engineLabel: 'Decision-2 · Clarify',
-      confidence: `${Math.round(topIntentP * 100)}%`,
-      latencyLabel: `${elapsed}s`,
-      outputTokens: 0,
-      actions: [],
-      chips: [
-        { id: makeChipId(), label: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు', kind: 'send_prompt', promptText: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు' },
-        { id: makeChipId(), label: 'ఎవరి దగ్గర బాకీ ఉంది?', kind: 'send_prompt', promptText: 'ఎవరి దగ్గర బాకీ ఉంది?' },
-        { id: makeChipId(), label: 'నువ్వు ఏమేమి హెల్ప్ చేస్తావు?', kind: 'send_prompt', promptText: 'నువ్వు ఏమేమి హెల్ప్ చేస్తావు?' }
-      ]
-    }
-  };
+      chatHistory: params.chatHistory
+    });
+    return { handled: true, draft: smartReply };
+  } catch {
+    return { handled: false, escalateReason: 'Unclear input escalated' };
+  }
 }
 
 // =============================================================================
@@ -1319,7 +1458,7 @@ function buildMultimodalPrompt(
   activeShed: ShedFilter,
   includeAssistantReply: boolean
 ): string {
-  const snapshot = buildLiveFarmSnapshotText(data, activeDate, activeSession, activeShed);
+  const snapshot = buildLiveFarmSnapshotText(data, activeDate, activeSession, activeShed, true);
   const custList = data.customers
     .slice(0, 100)
     .map((c) => `${c.id}|${c.name}|${c.shedId}|${c.milkType}|M:${c.morningRegular}L|E:${c.eveningRegular}L`)
@@ -1331,7 +1470,7 @@ function buildMultimodalPrompt(
 
   return `You are MS Farms AI — a warm Telugu dairy farm assistant for ${data.settings.sheds.shed1.name} (shed1) & ${data.settings.sheds.shed2.name} (shed2).
 
-LIVE FARM DATA:
+LIVE FARM DATA (includes ALL CUSTOMERS BILLING):
 ${snapshot}
 
 CUSTOMERS:
@@ -1341,8 +1480,8 @@ HERD:
 ${herdList || '(none)'}
 
 RULES:
-1. If user is asking a question, greeting, or requesting analysis -> set "actions": [] and answer warmly in Telugu in "assistantReply" using LIVE FARM DATA.
-2. NEVER invent a fake customerId or animalId! Only pick an ID from CUSTOMERS or HERD if it truly matches. If the named customer or cattle tag does NOT exist in CUSTOMERS/HERD, set "actions": [] and politely tell the owner in Telugu in "assistantReply" that they are not in the list.
+1. If user is asking ANY question (including a specific customer's balance/due/liters, farm summary, comparison, or help) -> set "actions": [] and answer warmly and accurately in Telugu in "assistantReply" using ALL CUSTOMERS BILLING / LIVE FARM DATA above.
+2. NEVER invent a fake customerId or animalId! Only pick an ID from CUSTOMERS or HERD if it truly matches.
 3. For follow-up corrections in chat (like "కాదు సాయంత్రం, 1 లీటర్"), combine previous turn context and return the complete corrected action.
 4. ${includeAssistantReply ? 'Always write a warm, concise Telugu reply in "assistantReply".' : 'Write a concise Telugu reply if answering a question, or short confirmation summary.'}`;
 }
@@ -1435,7 +1574,7 @@ export async function callGeminiMultimodal(params: {
 }
 
 // =============================================================================
-// OFFLINE ZERO-COST LOCAL FALLBACK PARSER
+// OFFLINE ZERO-COST LOCAL FALLBACK PARSER (WITH FULL PHONETIC CUSTOMER LOOKUP!)
 // =============================================================================
 export function parseCommandLocally(
   rawText: string,
@@ -1454,6 +1593,23 @@ export function parseCommandLocally(
       englishGloss: 'MS Farms Assistant capabilities',
       assistantReply: buildStaticTeluguHelpReply(data),
       engineLabel: 'Instant (₹0)',
+      confidence: '100%',
+      latencyLabel: '0.01s',
+      outputTokens: 0,
+      actions: []
+    };
+  }
+
+  // Specific customer due / bill / liters question (works offline for ALL 75 Telugu names!)
+  const matchedCust = findCustomerOffline(text, data.customers.filter((c) => c.active));
+  if (matchedCust && /(బాకీ|బిల్|ఎంత|ఇవ్వాలి|due|bill|balance|liters|లీటర్లు|లెక్క)/i.test(text) && !/(ఎక్స్‌ట్రా|తక్కువ|extra|less|\+|-)/i.test(text)) {
+    return {
+      lane: 'INSIGHT_OR_CHAT',
+      source: 'text',
+      utterance: text,
+      englishGloss: `${matchedCust.name} billing details`,
+      assistantReply: formatCustomerLedgerReply(data, matchedCust),
+      engineLabel: 'Local Lookup (₹0)',
       confidence: '100%',
       latencyLabel: '0.01s',
       outputTokens: 0,
@@ -1486,7 +1642,6 @@ export function parseCommandLocally(
   if (/(evening|సాయంత్రం|నైట్|night)/i.test(text)) detectedSession = 'evening';
   else if (/(morning|ఉదయం|మార్నింగ్)/i.test(text)) detectedSession = 'morning';
 
-  // Hard Tag Check offline too!
   if (/(టీకా|వ్యాక్సిన్|vaccine|fmd|hs|deworm)/i.test(text)) {
     const numMatch = text.match(/(?:ms-?|#)?(\d{1,3})/i);
     if (numMatch) {
@@ -1556,49 +1711,29 @@ export function parseCommandLocally(
         note: text
       });
     }
-  } else {
-    const cl = text.toLowerCase();
-    const teluguMap: Record<string, string> = {
-      'రవి': 'ravi', 'లక్ష్మి': 'lakshmi', 'శ్రీనివాస్': 'srinivas', 'పద్మావతి': 'padmavathi',
-      'వెంకట': 'venkata', 'అనిత': 'anitha', 'ప్రసాద్': 'prasad', 'సత్యనారాయణ': 'satyanarayana',
-      'రమేష్': 'ramesh', 'సురేష్': 'suresh'
-    };
-    let cust = data.customers.find((c) => {
-      const f = c.name.split(' ')[0].toLowerCase();
-      return cl.includes(c.name.toLowerCase()) || (f.length >= 3 && cl.includes(f));
-    });
-    if (!cust) {
-      for (const [te, en] of Object.entries(teluguMap)) {
-        if (text.includes(te)) {
-          cust = data.customers.find((c) => c.name.toLowerCase().includes(en));
-          if (cust) break;
-        }
-      }
-    }
-    if (cust) {
-      if (/(off|వద్దు|ఆఫ్|skip|లేరు)/i.test(text)) {
-        actions.push({
-          id: makeActionId(),
-          enabled: true,
-          type: 'delivery_off',
-          shedId: cust.shedId,
-          session: detectedSession,
-          customerId: cust.id,
-          customerName: cust.name
-        });
-      } else {
-        const delta = /(అర|half|0\.5)/i.test(text) ? 0.5 : parseFloat(text.match(/([+-]?\d+(?:\.\d+)?)/)?.[1] || '0.5');
-        actions.push({
-          id: makeActionId(),
-          enabled: true,
-          type: 'delivery_delta',
-          shedId: cust.shedId,
-          session: detectedSession,
-          customerId: cust.id,
-          customerName: cust.name,
-          delta: /(తక్కువ|less|-)/i.test(text) && delta > 0 ? -delta : delta
-        });
-      }
+  } else if (matchedCust) {
+    if (/(off|వద్దు|ఆఫ్|skip|లేరు)/i.test(text)) {
+      actions.push({
+        id: makeActionId(),
+        enabled: true,
+        type: 'delivery_off',
+        shedId: matchedCust.shedId,
+        session: detectedSession,
+        customerId: matchedCust.id,
+        customerName: matchedCust.name
+      });
+    } else {
+      const delta = /(అర|half|0\.5)/i.test(text) ? 0.5 : parseFloat(text.match(/([+-]?\d+(?:\.\d+)?)/)?.[1] || '0.5');
+      actions.push({
+        id: makeActionId(),
+        enabled: true,
+        type: 'delivery_delta',
+        shedId: matchedCust.shedId,
+        session: detectedSession,
+        customerId: matchedCust.id,
+        customerName: matchedCust.name,
+        delta: /(తక్కువ|less|-)/i.test(text) && delta > 0 ? -delta : delta
+      });
     }
   }
 
@@ -1606,24 +1741,16 @@ export function parseCommandLocally(
     lane: actions.length > 0 ? 'DIRECT_ACTION' : 'AMBIGUOUS_CLARIFY',
     source: 'text',
     utterance: text,
-    englishGloss: actions.length > 0 ? `Parsed ${actions.length} action` : 'Clarification needed',
+    englishGloss: actions.length > 0 ? `Parsed ${actions.length} action` : 'Offline reply',
     assistantReply:
       actions.length > 0
         ? `సరే అండి! కింద వివరాలు చెక్ చేసి Confirm కొట్టండి.`
-        : `మీరు ఏ పని చేయాలనుకుంటున్నారు అండి? కింద ఉన్న వాటిలో ఒకటి ట్యాప్ చేయండి లేదా క్లియర్‌గా చెప్పండి:`,
+        : `**"Settings → Gemini API Key"** యాడ్ చేస్తే ఇలాంటి ఏ ప్రశ్నకైనా తెలుగులో ఫుల్ ఆన్సర్ ఇస్తాను అండి. ఆఫ్‌లైన్‌లో ఉన్నప్పుడు కస్టమర్ పేరు + బాకీ / ఆఫ్ / +0.5L లేదా షెడ్ పాలు అడగండి!`,
     engineLabel: 'Local Telugu (₹0)',
-    confidence: actions.length > 0 ? '90%' : 'Low',
+    confidence: actions.length > 0 ? '90%' : 'Offline',
     latencyLabel: '0.02s',
     outputTokens: 0,
-    actions,
-    chips:
-      actions.length === 0
-        ? [
-            { id: makeChipId(), label: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు', kind: 'send_prompt', promptText: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు' },
-            { id: makeChipId(), label: 'ఎవరి దగ్గర బాకీ ఉంది?', kind: 'send_prompt', promptText: 'ఎవరి దగ్గర బాకీ ఉంది?' },
-            { id: makeChipId(), label: 'నువ్వు ఏమేమి హెల్ప్ చేస్తావు?', kind: 'send_prompt', promptText: 'నువ్వు ఏమేమి హెల్ప్ చేస్తావు?' }
-          ]
-        : undefined
+    actions
   };
 }
 
