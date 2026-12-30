@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   History,
@@ -15,15 +15,18 @@ import type { ShedFilter, ShedId, TabId } from './types';
 import { useFarmStore } from './store/useFarmStore';
 import { TodayView } from './components/TodayView';
 import { DeliveriesView } from './components/DeliveriesView';
-import { HerdView } from './components/HerdView';
+import { HerdView, type HerdSubTab } from './components/HerdView';
 import { MoneyView } from './components/MoneyView';
 import { AISheet } from './components/AISheet';
 import { SettingsAuditSheet } from './components/SettingsAuditSheet';
 import { YieldLogModal } from './components/YieldLogModal';
+import { getGroupedReminderBatches } from './utils/farmMath';
+import { todayISO } from './data/seed';
 
 export default function App() {
   const store = useFarmStore();
   const [tab, setTab] = useState<TabId>('today');
+  const [herdInitialSubTab, setHerdInitialSubTab] = useState<HerdSubTab | undefined>(undefined);
   const [aiSheet, setAiSheet] = useState<{ open: boolean; mode: 'voice' | 'text' | 'camera' }>({
     open: false,
     mode: 'voice'
@@ -36,6 +39,25 @@ export default function App() {
     open: false,
     shedId: 'shed1'
   });
+
+  // Once-per-day browser notification if permission is granted and health schedules are overdue or due today
+  useEffect(() => {
+    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
+    const today = todayISO();
+    const key = `ms_farms_notified_${today}`;
+    if (localStorage.getItem(key)) return;
+    const dueNow = getGroupedReminderBatches(store.data, 'all', today).filter((b) => b.daysDiff <= 0);
+    if (dueNow.length > 0) {
+      localStorage.setItem(key, '1');
+      try {
+        new Notification('MS Farms Health Reminder', {
+          body: `${dueNow[0].protocol} due for ${dueNow[0].items.length} cattle${dueNow.length > 1 ? ` (+${dueNow.length - 1} more)` : ''}.`
+        });
+      } catch {
+        // ignore notification errors on restricted mobile webviews
+      }
+    }
+  }, [store.data]);
 
   const isMorning = store.activeSession === 'morning';
 
@@ -190,7 +212,10 @@ export default function App() {
               activeSession={store.activeSession}
               shedFilter={store.shedFilter}
               setShedFilter={store.setShedFilter}
-              onNavigateTab={(t) => setTab(t)}
+              onNavigateTab={(t, sub) => {
+                if (t === 'herd' && sub) setHerdInitialSubTab(sub);
+                setTab(t);
+              }}
               onOpenAI={(mode) => setAiSheet({ open: true, mode })}
               onOpenYieldLog={(shedId) => setYieldModal({ open: true, shedId })}
               onRestoreCustomer={(cid) => store.restoreDeliveryRegular(cid)}
@@ -206,8 +231,10 @@ export default function App() {
               shedFilter={store.shedFilter}
               onAdjustQty={(cid, delta) => store.adjustDeliveryQty(cid, delta)}
               onToggleOff={(cid) => store.toggleDeliveryOff(cid)}
+              onRestoreRegular={(cid) => store.restoreDeliveryRegular(cid)}
               onAddCustomer={store.addCustomer}
-              onBulkAddCustomers={store.bulkAddCustomers}
+              onUpdateCustomer={store.updateCustomer}
+              onUpsertCustomersBatch={store.upsertCustomersBatch}
             />
           )}
 
@@ -215,9 +242,17 @@ export default function App() {
             <HerdView
               data={store.data}
               shedFilter={store.shedFilter}
+              initialSubTab={herdInitialSubTab}
+              onSubTabHandled={() => setHerdInitialSubTab(undefined)}
               onLogVaccine={store.logVaccine}
+              onLogBatchSchedule={store.logBatchSchedule}
               onAddAnimal={store.addAnimal}
               onMoveAnimalShed={store.moveAnimalShed}
+              onAddMedicine={store.addMedicine}
+              onUpdateMedicine={store.updateMedicine}
+              onDeleteMedicine={store.deleteMedicine}
+              onUpsertMedicinesBatch={store.upsertMedicinesBatch}
+              onShowToast={(msg) => store.showToast(msg)}
             />
           )}
 

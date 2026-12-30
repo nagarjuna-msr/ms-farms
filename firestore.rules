@@ -14,12 +14,14 @@ rules_version = '2';
 //               Note: The client writes directly to /users/{userId}/farms/{farmId}
 //               without creating a parent /users/{userId} document.
 //
-// Fields (all 11 top-level fields required; no extraneous fields allowed):
+// Fields (11 core top-level fields required; 2 optional v2 fields; no extraneous fields allowed):
+//   - schemaVersion: number (optional, 1..100) - Schema migration version
 //   - customers: list (required, max 2000 items) - Customer records (PII)
 //   - deliveryOverrides: map (required, max 5000 keys) - Per-session delivery overrides
 //   - dailyYields: map (required, max 2000 keys) - Daily shed milk yield records
 //   - closedSessions: map (required, max 2000 keys) - Closed morning/evening session flags
-//   - herd: list (required, max 1000 items) - Cattle & vaccination records
+//   - herd: list (required, max 1000 items) - Cattle, vaccination & optional schedule records
+//   - medicines: list (optional, max 500 items) - Veterinary medicine cabinet inventory
 //   - expenses: list (required, max 5000 items) - Farm expense entries
 //   - payments: list (required, max 5000 items) - Customer payment ledger
 //   - audit: list (required, max 200 items) - Undoable activity audit log
@@ -34,7 +36,8 @@ rules_version = '2';
 //       - voiceEngine: string ('gemini' | 'tinyasr' | 'hybrid')
 //       - geminiApiKey: string (max 256 chars)
 //       - tinyAsrModelUrl: string (empty or http(s) URL, max 512 chars)
-//       - toggles: map (required, keys: 'voiceEnabled', 'cameraEnabled', 'alwaysConfirm'; all bool)
+//       - toggles: map (required: 'voiceEnabled', 'cameraEnabled', 'alwaysConfirm';
+//                       optional: 'useDecisionsRouter', 'aiReplyEnabled'; all bool)
 //       - firebaseConfigJson: string (max 4096 chars)
 //   - apiCostToday: number (required, 0..100000) - Daily AI usage cost tracker
 //   - lastUpdatedAt: string (required, ISO 8601 timestamp string, max 40 chars)
@@ -167,10 +170,18 @@ service cloud.firestore {
         // Feature toggles
         settings.toggles is map &&
         settings.toggles.keys().hasAll(['voiceEnabled', 'cameraEnabled', 'alwaysConfirm']) &&
-        settings.toggles.keys().hasOnly(['voiceEnabled', 'cameraEnabled', 'alwaysConfirm']) &&
+        settings.toggles.keys().hasOnly([
+          'voiceEnabled',
+          'cameraEnabled',
+          'alwaysConfirm',
+          'useDecisionsRouter',
+          'aiReplyEnabled'
+        ]) &&
         settings.toggles.voiceEnabled is bool &&
         settings.toggles.cameraEnabled is bool &&
         settings.toggles.alwaysConfirm is bool &&
+        (!('useDecisionsRouter' in settings.toggles) || settings.toggles.useDecisionsRouter is bool) &&
+        (!('aiReplyEnabled' in settings.toggles) || settings.toggles.aiReplyEnabled is bool) &&
         // Optional Firebase config JSON string
         settings.firebaseConfigJson is string &&
         settings.firebaseConfigJson.size() <= 4096;
@@ -200,6 +211,31 @@ service cloud.firestore {
           (item.customRate is number && item.customRate >= 0 && item.customRate <= 10000));
     }
 
+    // Validate the head item of animal schedules array
+    function isValidAnimalScheduleItem(sched) {
+      return sched is map &&
+        sched.keys().hasAll([
+          'id', 'protocol', 'nextDueDate',
+          'adultIntervalMonths', 'calfIntervalMonths', 'history'
+        ]) &&
+        sched.keys().hasOnly([
+          'id', 'protocol', 'lastDoneDate', 'nextDueDate',
+          'adultIntervalMonths', 'calfIntervalMonths', 'medicineId', 'history'
+        ]) &&
+        sched.id is string && sched.id.size() >= 1 && sched.id.size() <= 80 &&
+        sched.protocol is string && sched.protocol.size() >= 1 && sched.protocol.size() <= 120 &&
+        (!('lastDoneDate' in sched) || sched.lastDoneDate == null ||
+          (sched.lastDoneDate is string && sched.lastDoneDate.size() <= 20)) &&
+        sched.nextDueDate is string && sched.nextDueDate.size() <= 20 &&
+        sched.adultIntervalMonths is number &&
+        sched.adultIntervalMonths >= 0 && sched.adultIntervalMonths <= 120 &&
+        sched.calfIntervalMonths is number &&
+        sched.calfIntervalMonths >= 0 && sched.calfIntervalMonths <= 120 &&
+        (!('medicineId' in sched) || sched.medicineId == null ||
+          (sched.medicineId is string && sched.medicineId.size() <= 80)) &&
+        isValidList(sched.history, 200);
+    }
+
     // Validate the head item of herd array (newest animal is prepended at index 0)
     function isValidAnimalItem(item) {
       return item is map &&
@@ -208,8 +244,9 @@ service cloud.firestore {
           'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue', 'vaccinations'
         ]) &&
         item.keys().hasOnly([
-          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'dailyYieldL',
-          'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue', 'vaccinations'
+          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'birthDate', 'dailyYieldL',
+          'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue',
+          'vaccinations', 'schedules'
         ]) &&
         item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
         item.tag is string && item.tag.size() >= 1 && item.tag.size() <= 40 &&
@@ -217,12 +254,38 @@ service cloud.firestore {
         item.shedId in ['shed1', 'shed2'] &&
         item.type in ['Buffalo', 'Cow', 'Calf'] &&
         item.breed is string && item.breed.size() <= 100 &&
+        (!('birthDate' in item) || item.birthDate == null ||
+          (item.birthDate is string && item.birthDate.size() <= 20)) &&
         item.dailyYieldL is number && item.dailyYieldL >= 0 && item.dailyYieldL <= 200 &&
         isValidList(item.sparkline, 31) &&
         item.calvingStatus is string && item.calvingStatus.size() <= 120 &&
         item.nextVaccineName is string && item.nextVaccineName.size() <= 120 &&
         item.nextVaccineDue is string && item.nextVaccineDue.size() <= 20 &&
-        isValidList(item.vaccinations, 100);
+        isValidList(item.vaccinations, 100) &&
+        (!('schedules' in item) || item.schedules == null || (
+          isValidList(item.schedules, 50) &&
+          (item.schedules.size() == 0 || isValidAnimalScheduleItem(item.schedules[0]))
+        ));
+    }
+
+    // Validate the head item of medicines array (newest medicine is prepended at index 0)
+    function isValidMedicineItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'name', 'form', 'cause', 'usage', 'adultDose', 'calfDose', 'updatedAt'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'name', 'form', 'cause', 'usage', 'adultDose', 'calfDose', 'notes', 'updatedAt'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.name is string && item.name.size() >= 1 && item.name.size() <= 120 &&
+        item.form in ['INJ_IM', 'INJ_IV', 'ORAL_LIQUID', 'BOLUS', 'TOPICAL', 'OTHER'] &&
+        item.cause is string && item.cause.size() <= 300 &&
+        item.usage is string && item.usage.size() <= 500 &&
+        item.adultDose is string && item.adultDose.size() <= 120 &&
+        item.calfDose is string && item.calfDose.size() <= 120 &&
+        (!('notes' in item) || item.notes == null || (item.notes is string && item.notes.size() <= 500)) &&
+        item.updatedAt is string && item.updatedAt.size() >= 1 && item.updatedAt.size() <= 40;
     }
 
     // Validate the head item of expenses array (newest expense is prepended at index 0)
@@ -294,7 +357,7 @@ service cloud.firestore {
 
     // Master FarmData validator (enforced on BOTH create and update)
     function isValidFarmDocument(data) {
-      let allowedFields = [
+      let requiredFields = [
         'customers',
         'deliveryOverrides',
         'dailyYields',
@@ -307,8 +370,28 @@ service cloud.firestore {
         'apiCostToday',
         'lastUpdatedAt'
       ];
-      return hasRequiredFields(allowedFields) &&
+      let allowedFields = [
+        'schemaVersion',
+        'customers',
+        'deliveryOverrides',
+        'dailyYields',
+        'closedSessions',
+        'herd',
+        'medicines',
+        'expenses',
+        'payments',
+        'audit',
+        'settings',
+        'apiCostToday',
+        'lastUpdatedAt'
+      ];
+      return hasRequiredFields(requiredFields) &&
         hasOnlyAllowedFields(allowedFields) &&
+        (!('schemaVersion' in data) || data.schemaVersion == null || (
+          data.schemaVersion is number &&
+          data.schemaVersion >= 1 &&
+          data.schemaVersion <= 100
+        )) &&
         isValidList(data.customers, 2000) &&
         (data.customers.size() == 0 || isValidCustomerItem(data.customers[0])) &&
         isValidBoundedMap(data.deliveryOverrides, 5000) &&
@@ -316,6 +399,10 @@ service cloud.firestore {
         isValidBoundedMap(data.closedSessions, 2000) &&
         isValidList(data.herd, 1000) &&
         (data.herd.size() == 0 || isValidAnimalItem(data.herd[0])) &&
+        (!('medicines' in data) || (
+          isValidList(data.medicines, 500) &&
+          (data.medicines.size() == 0 || isValidMedicineItem(data.medicines[0]))
+        )) &&
         isValidList(data.expenses, 5000) &&
         (data.expenses.size() == 0 || isValidExpenseItem(data.expenses[0])) &&
         isValidList(data.payments, 5000) &&

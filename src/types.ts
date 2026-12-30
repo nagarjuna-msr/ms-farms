@@ -8,6 +8,43 @@ export type VoiceEngine = 'gemini' | 'tinyasr' | 'hybrid';
 export type TabId = 'today' | 'deliveries' | 'herd' | 'money';
 export type InputSource = 'voice' | 'text' | 'camera' | 'manual';
 
+export type MedicineForm =
+  | 'INJ_IM'
+  | 'INJ_IV'
+  | 'ORAL_LIQUID'
+  | 'BOLUS'
+  | 'TOPICAL'
+  | 'OTHER';
+
+export interface Medicine {
+  id: string;
+  name: string;
+  form: MedicineForm;
+  cause: string;      // e.g. "Fever, pain & inflammation"
+  usage: string;      // e.g. "Deep intramuscular injection once daily for 2-3 days"
+  adultDose: string;  // e.g. "20 ml IM"
+  calfDose: string;   // e.g. "5 ml IM"
+  notes?: string;
+  updatedAt: string;
+}
+
+export interface ScheduleHistoryItem {
+  date: string;       // YYYY-MM-DD
+  doseGiven?: string;
+  notes?: string;
+}
+
+export interface AnimalSchedule {
+  id: string;
+  protocol: string;            // e.g. 'Deworming' | 'FMD Booster' | 'HS + BQ' | 'Brucellosis' | custom
+  lastDoneDate?: string;       // YYYY-MM-DD
+  nextDueDate: string;         // YYYY-MM-DD
+  adultIntervalMonths: number; // e.g. 3 for Deworming, 6 for FMD
+  calfIntervalMonths: number;  // e.g. 1 for Deworming (<24mo calves), 6 for FMD
+  medicineId?: string;         // optional link to Medicine.id
+  history: ScheduleHistoryItem[];
+}
+
 export interface ShedInfo {
   id: ShedId;
   name: string;
@@ -51,12 +88,14 @@ export interface Animal {
   shedId: ShedId;
   type: AnimalType;
   breed: string;
+  birthDate?: string; // YYYY-MM-DD — calves < 24 months automatically use calfIntervalMonths!
   dailyYieldL: number;
   sparkline: number[];
   calvingStatus: string;
-  nextVaccineName: string;
-  nextVaccineDue: string; // YYYY-MM-DD
+  nextVaccineName: string; // synced to earliest upcoming schedule for quick cards
+  nextVaccineDue: string;  // YYYY-MM-DD synced to earliest upcoming schedule
   vaccinations: VaccinationRecord[];
+  schedules: AnimalSchedule[];
 }
 
 export type ExpenseCategory =
@@ -126,11 +165,13 @@ export interface FarmSettings {
 }
 
 export interface FarmData {
+  schemaVersion?: number;
   customers: Customer[];
-  deliveryOverrides: Record<string, DeliveryOverride>; // key: `${date}_${session}_${customerId}`
-  dailyYields: Record<string, DailyShedYield>; // key: YYYY-MM-DD
+  deliveryOverrides: Record<string, DeliveryOverride>;
+  dailyYields: Record<string, DailyShedYield>;
   closedSessions: Record<string, { morning: boolean; evening: boolean }>;
   herd: Animal[];
+  medicines: Medicine[];
   expenses: Expense[];
   payments: Payment[];
   audit: AuditEntry[];
@@ -192,3 +233,42 @@ export interface AIDraft {
   actions: AIProposedAction[];
   chips?: QuickChoiceChip[];
 }
+
+export interface ProtocolDefault {
+  protocol: string;
+  adultIntervalMonths: number;
+  calfIntervalMonths: number;
+  defaultMedicineKeyword: string;
+  description: string;
+}
+
+export const PROTOCOL_DEFAULTS: ProtocolDefault[] = [
+  {
+    protocol: 'Deworming',
+    adultIntervalMonths: 3,
+    calfIntervalMonths: 1,
+    defaultMedicineKeyword: 'deworm',
+    description: 'Mothers every 3 months · Calves (<2 yrs) every 1 month'
+  },
+  {
+    protocol: 'FMD Booster',
+    adultIntervalMonths: 6,
+    calfIntervalMonths: 6,
+    defaultMedicineKeyword: 'fmd',
+    description: 'Foot & Mouth Disease vaccine every 6 months'
+  },
+  {
+    protocol: 'HS + BQ',
+    adultIntervalMonths: 6,
+    calfIntervalMonths: 6,
+    defaultMedicineKeyword: 'hs',
+    description: 'Hemorrhagic Septicemia + Black Quarter every 6 months'
+  },
+  {
+    protocol: 'Brucellosis',
+    adultIntervalMonths: 12,
+    calfIntervalMonths: 12,
+    defaultMedicineKeyword: 'brucellosis',
+    description: 'Heifer / herd protection schedule'
+  }
+];

@@ -1,6 +1,7 @@
 import React, { useRef, useState } from 'react';
 import {
   AlertCircle,
+  BellRing,
   Calendar,
   Check,
   ChevronDown,
@@ -13,6 +14,7 @@ import type { FarmData, SessionType, ShedFilter, ShedId } from '../types';
 import {
   formatDateShort,
   formatINR,
+  getGroupedReminderBatches,
   getHerdVaccineSummary,
   getSessionStats,
   getShedName,
@@ -26,7 +28,7 @@ interface TodayViewProps {
   activeSession: SessionType;
   shedFilter: ShedFilter;
   setShedFilter: (s: ShedFilter) => void;
-  onNavigateTab: (tab: 'deliveries' | 'herd' | 'money') => void;
+  onNavigateTab: (tab: 'deliveries' | 'herd' | 'money', herdSubTab?: 'cattle' | 'reminders' | 'medicines') => void;
   onOpenAI: (mode: 'voice' | 'text' | 'camera') => void;
   onOpenYieldLog: (shedId: ShedId) => void;
   onRestoreCustomer: (customerId: string) => void;
@@ -58,6 +60,9 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const stats = getSessionStats(data, activeDate, activeSession, shedFilter);
   const farmCollected = getShedYieldForSession(data, activeDate, activeSession, shedFilter);
   const vacSummary = getHerdVaccineSummary(data, shedFilter);
+  const urgentBatches = getGroupedReminderBatches(data, shedFilter).filter(
+    (b) => b.status === 'overdue' || b.status === 'due'
+  );
   const isClosed = data.closedSessions[activeDate]?.[activeSession] ?? false;
 
   const s1Yield = getShedYieldForSession(data, activeDate, activeSession, 'shed1');
@@ -300,8 +305,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
         </button>
 
-        <button onClick={() => onNavigateTab('herd')} className="ms-card p-3 text-left transition-transform active:scale-95">
-          <div className="text-[11px] font-semibold text-[var(--ink-soft)]">Vaccines</div>
+        <button
+          onClick={() => onNavigateTab('herd', 'reminders')}
+          className="ms-card p-3 text-left transition-transform active:scale-95"
+        >
+          <div className="text-[11px] font-semibold text-[var(--ink-soft)]">Reminders</div>
           <div
             className="font-serif-display text-[19px] font-bold tabular mt-1"
             style={{ color: vacSummary.overdue ? 'var(--clay)' : 'var(--emerald)' }}
@@ -313,6 +321,47 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
         </button>
       </section>
+
+      {/* Compact Upcoming Health Reminders Strip (auto-hidden when nothing due within 7 days) */}
+      {urgentBatches.length > 0 && (
+        <button
+          onClick={() => onNavigateTab('herd', 'reminders')}
+          className="w-full ms-card p-3 text-left flex items-center justify-between gap-2.5 transition-transform active:scale-[0.99]"
+          style={{
+            background: urgentBatches.some((b) => b.status === 'overdue') ? 'var(--clay-wash)' : 'var(--gold-wash)',
+            borderColor: urgentBatches.some((b) => b.status === 'overdue')
+              ? 'rgba(192,73,47,0.28)'
+              : 'rgba(229,163,43,0.35)'
+          }}
+        >
+          <div className="flex items-center gap-2.5 min-w-0">
+            <span
+              className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[#FFFDF9]"
+              style={{
+                background: urgentBatches.some((b) => b.status === 'overdue') ? 'var(--clay)' : 'var(--gold-deep)'
+              }}
+            >
+              <BellRing className="w-4 h-4" />
+            </span>
+            <div className="min-w-0">
+              <div
+                className="text-xs font-bold truncate"
+                style={{
+                  color: urgentBatches.some((b) => b.status === 'overdue') ? 'var(--clay)' : 'var(--gold-deep)'
+                }}
+              >
+                {urgentBatches[0].protocol} · {urgentBatches[0].items.length} cattle ({formatDateShort(urgentBatches[0].dueDate)})
+              </div>
+              <div className="text-[11px] text-[var(--ink-soft)] truncate">
+                {urgentBatches.length > 1
+                  ? `+${urgentBatches.length - 1} more schedule due soon · Tap to review`
+                  : 'Tap to mark done & auto-schedule next cycle'}
+              </div>
+            </div>
+          </div>
+          <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-soft)]" />
+        </button>
+      )}
 
       {/* Expandable Exceptions Card */}
       <section className="ms-card overflow-hidden">

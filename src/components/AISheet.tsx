@@ -16,6 +16,7 @@ import type {
   AIDraft,
   AIProposedAction,
   Animal,
+  AnimalSchedule,
   AnimalType,
   Customer,
   ExpenseShed,
@@ -54,7 +55,9 @@ interface AISheetProps {
   onClose: () => void;
   onCommit: (draft: AIDraft) => void;
   onAddCustomer: (c: Omit<Customer, 'id' | 'active'>) => Customer;
-  onAddAnimal: (a: Omit<Animal, 'id' | 'sparkline' | 'vaccinations'>) => Animal;
+  onAddAnimal: (
+    a: Omit<Animal, 'id' | 'sparkline' | 'vaccinations' | 'schedules'> & { schedules?: AnimalSchedule[] }
+  ) => Animal;
   onUpdateSettings: (patch: Partial<FarmSettings>) => void;
   onShowToast: (msg: string) => void;
 }
@@ -92,7 +95,7 @@ const MAX_CHAT_HISTORY = 12;
 
 const QUICK_PROMPTS = [
   { label: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు', sub: 'Instant live summary', isQuestion: true },
-  { label: 'షెడ్ 1 vs షెడ్ 2 కంపేర్ చెయ్', sub: 'Deep insight analysis', isQuestion: true },
+  { label: 'జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?', sub: 'Vet Medicine Kit (₹0)', isQuestion: true },
   { label: 'రవి గారికి ఈరోజు పాలు వద్దు', sub: 'Fast Action · Decision-2', isQuestion: false },
   { label: 'షెడ్ 2 దాణా ఖర్చు 2500', sub: 'Log Feed expense', isQuestion: false }
 ];

@@ -5,15 +5,19 @@ import type {
   ExpenseCategory,
   ExpenseShed,
   FarmData,
+  Medicine,
   QuickChoiceChip,
   SessionType,
   ShedFilter
 } from '../types';
 import { currentMonthISO, todayISO } from '../data/seed';
 import {
+  formatDateShort,
   formatINR,
+  formatMedicineForm,
   getAnimalVaccineStatus,
   getCustomerMonthlyBill,
+  getGroupedReminderBatches,
   getHerdVaccineSummary,
   getMonthlyFinances,
   getSessionStats,
@@ -102,6 +106,96 @@ function findCustomerOffline(text: string, customers: Customer[]): Customer | un
 }
 
 // =============================================================================
+// VET MEDICINE HANDBOOK LOOKUP (₹0 LOCAL TELUGU + ENGLISH SYMPTOM/NAME MATCH)
+// =============================================================================
+const SYMPTOM_KEYWORDS: Array<{ queryPattern: RegExp; medPattern: RegExp }> = [
+  {
+    queryPattern: /(జ్వరం|నొప్పి|వాపు|fever|pain|swelling|inflammation|melonex|మెలోనెక్స్)/i,
+    medPattern: /(fever|pain|inflam|melonex|meloxicam)/i
+  },
+  {
+    queryPattern: /(నులిపురుగు|పురుగు|డీవార్మింగ్|deworm|worm|albomar|fentas|అల్బోమార్)/i,
+    medPattern: /(deworm|worm|albomar|fentas|albendazole)/i
+  },
+  {
+    queryPattern: /(నీరసం|బలహీనత|ఆకలి|మేత తినట్లే|weakness|appetite|vitamin|tonic|tribivet|ట్రిబివెట్)/i,
+    medPattern: /(weak|appetite|vitamin|nerve|tribivet|b-complex)/i
+  },
+  {
+    queryPattern: /(కాల్షియం|పాల జ్వరం|కూర్చుండిపో|calcium|milk fever|calborol|mifex|కాల్బొరోల్)/i,
+    medPattern: /(calcium|milk fever|calborol|mifex)/i
+  },
+  {
+    queryPattern: /(ఇన్ఫెక్షన్|పొదుగు|mastitis|infection|antibiotic|oxytetracycline|ఆక్సీ)/i,
+    medPattern: /(infect|mastitis|antibiotic|oxytetra)/i
+  },
+  {
+    queryPattern: /(కడుపు ఉబ్బరం|ఉబ్బరం|గ్యాస్|bloat|tympany|gas|bloatosil|బ్లోటోసిల్)/i,
+    medPattern: /(bloat|tympany|gas|bloatosil)/i
+  }
+];
+
+export function isMedicineLookupIntent(text: string): boolean {
+  // Distinguish medicine consultation ("జ్వరం కి ఏ మందు?", "Melonex dose?") from expense logging ("మందులు ఖర్చు 800")
+  if (/(ఖర్చు|expense|బిల్|bill|\d{3,6}\s*(?:రూ|rs|₹)?)/i.test(text) && !/(dose|డోస్|ml|ఎంఎల్|వేయాలి|వాడాలి|ఏ మందు|ఏ ఇంజెక్షన్)/i.test(text)) {
+    return false;
+  }
+  return /(మందు|ఇంజెక్షన్|డోస్|medicine|injection|dose|ml|జ్వరం|నొప్పి|నీరసం|కడుపు ఉబ్బరం|ఉబ్బరం|కాల్షియం|పొదుగు|నులిపురుగు|fever|bloat|mastitis|calcium|weakness|melonex|albomar|fentas|tribivet|calborol|mifex|oxytetra|bloatosil)/i.test(
+    text
+  );
+}
+
+export function findMedicineByQuery(query: string, medicines: Medicine[]): Medicine[] {
+  if (!medicines || medicines.length === 0) return [];
+  const lower = query.toLowerCase();
+  const latin = teluguToRoughLatin(query);
+  const haystack = `${lower} ${latin}`;
+
+  const matched = new Map<string, Medicine>();
+
+  // 1. Direct name or cause match
+  for (const m of medicines) {
+    const firstWord = m.name.toLowerCase().split(/[\s/(]/)[0];
+    if (firstWord.length >= 4 && haystack.includes(firstWord)) {
+      matched.set(m.id, m);
+    }
+  }
+
+  // 2. Symptom / Telugu-English synonym match
+  for (const rule of SYMPTOM_KEYWORDS) {
+    if (rule.queryPattern.test(query) || rule.queryPattern.test(latin)) {
+      for (const m of medicines) {
+        if (rule.medPattern.test(`${m.name} ${m.cause} ${m.usage} ${m.notes || ''}`)) {
+          matched.set(m.id, m);
+        }
+      }
+    }
+  }
+
+  return Array.from(matched.values());
+}
+
+export function formatMedicineCardReply(medicines: Medicine[]): string {
+  if (medicines.length === 0) {
+    return `మీ **మెడిసిన్ కిట్** లో దీనికి సరిపోయే మందు కనిపించలేదు అండి. Herd → Medicines ట్యాబ్‌లో కొత్త మందు యాడ్ చేయవచ్చు లేదా వెట్ డాక్టర్ సలహా తీసుకోండి.`;
+  }
+  return medicines
+    .slice(0, 3)
+    .map((m) =>
+      [
+        `**${m.name}** (${formatMedicineForm(m.form)})`,
+        `• **ఎప్పుడు వాడాలి:** ${m.cause}`,
+        `• **పెద్ద గేదె / ఆవు డోస్:** **${m.adultDose}** · **దూడ (<2 ఏళ్లు) డోస్:** **${m.calfDose}**`,
+        `• **ఎలా వాడాలి:** ${m.usage}`,
+        m.notes ? `• **నోట్:** ${m.notes}` : null
+      ]
+        .filter(Boolean)
+        .join('\n')
+    )
+    .join('\n\n');
+}
+
+// =============================================================================
 // LIVE FARM SNAPSHOT & CUSTOMER LEDGER FORMATTERS
 // =============================================================================
 export function formatCustomerLedgerReply(data: FarmData, customer: Customer): string {
@@ -169,6 +263,25 @@ export function buildLiveFarmSnapshotText(
     .map(([k, v]) => `${k}: ${formatINR(v)}`)
     .join(', ');
 
+  const upcomingBatches = getGroupedReminderBatches(data, activeShed, activeDate)
+    .slice(0, 8)
+    .map(
+      (b) =>
+        `${b.protocol} on ${b.dueDate} (${b.items.length} cattle: ${b.adultsCount} mothers, ${b.calvesCount} calves — ${b.items
+          .slice(0, 5)
+          .map((x) => x.animal.tag)
+          .join(', ')})`
+    )
+    .join('; ');
+
+  const medKitText = (data.medicines || [])
+    .slice(0, 30)
+    .map(
+      (m) =>
+        `${m.name} (${formatMedicineForm(m.form)}) | Cause: ${m.cause} | Adult: ${m.adultDose} | Calf: ${m.calfDose} | How: ${m.usage}`
+    )
+    .join('\n');
+
   const lines = [
     `Date: ${activeDate} | Active session: ${activeSession} | Active view: ${getShedName(data, activeShed)}`,
     `Morning Delivery: ${mAll.delivered}L (${mAll.activeHomes}/${mAll.totalAssignedHomes} homes, ${mAll.offCount} off, Sales ${formatINR(mAll.revenue)})`,
@@ -178,7 +291,9 @@ export function buildLiveFarmSnapshotText(
     `Shed Split (${monthISO}): ${data.settings.sheds.shed1.name} Net ${formatINR(finS1.netProfit)} (Rev ${formatINR(finS1.totalRevenue)}, Exp ${formatINR(finS1.totalExpenses)}) | ${data.settings.sheds.shed2.name} Net ${formatINR(finS2.netProfit)} (Rev ${formatINR(finS2.totalRevenue)}, Exp ${formatINR(finS2.totalExpenses)})`,
     `Expenses Breakdown: ${expSummary || 'None'}`,
     `Top Pending Dues: ${topDues || 'All settled'}`,
-    `Herd (${data.herd.length} cattle): ${vac.overdue} overdue, ${vac.due} due soon. Details: ${overdueAnimals || 'All clear'}`
+    `Herd (${data.herd.length} cattle): ${vac.overdue} overdue, ${vac.due} due soon. Details: ${overdueAnimals || 'All clear'}`,
+    `UPCOMING VACCINATION & DEWORMING SCHEDULES: ${upcomingBatches || 'None scheduled'}`,
+    `OWNER VET MEDICINE KIT:\n${medKitText || '(empty)'}`
   ];
 
   if (includeAllCustomersBilling) {
@@ -204,7 +319,8 @@ export function buildStaticTeluguHelpReply(data: FarmData): string {
 • **కస్టమర్ బాకీ & బిల్ వివరాలు:** "మల్లికార్జున ఎంత బాకీ ఉన్నాడు?", "ఎవరి దగ్గర ఎక్కువ బాకీ ఉంది?"
 • **రెండు షెడ్స్ పాల దిగుబడి:** "${s1} ఉదయం పాలు 38.5L", "${s2} సాయంత్రం పాలు 20L"
 • **ఖర్చులు & బిల్ స్కాన్:** "షెడ్ 2 దాణా ఖర్చు 2500" లేదా షాప్ బిల్ ఫోటో తీయండి
-• **పశువుల వ్యాక్సినేషన్ & అనాలసిస్:** "14 నంబర్ గేదెకు FMD టీకా", "షెడ్ 1 vs షెడ్ 2 కంపేర్ చెయ్"
+• **మెడిసిన్ కిట్ & డోస్ చెక్:** "జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?", "నులిపురుగుల మందు డోస్ ఎంత?"
+• **పశువుల టీకా & డీవార్మింగ్ రిమైండర్లు:** "14 నంబర్ గేదెకు FMD టీకా", "ఏ గేదెలకు డీవార్మింగ్ డ్యూ ఉంది?"
 
 మీరు ఏదైనా అడిగితే లైవ్ డేటాతో జవాబు చెప్తాను, మార్పు చెప్తే కన్ఫర్మ్ తీసుకునే సేవ్ చేస్తాను!`;
 }
@@ -215,6 +331,14 @@ export function answerFarmQuestionLocally(
   activeDate: string,
   activeShed: ShedFilter
 ): string {
+  // 0. Check Vet Medicine Kit first if asking about symptom/medicine/dose
+  if (isMedicineLookupIntent(query)) {
+    const meds = findMedicineByQuery(query, data.medicines || []);
+    if (meds.length > 0) {
+      return formatMedicineCardReply(meds);
+    }
+  }
+
   // First check if asking about a SPECIFIC customer!
   const matchedCustomer = findCustomerOffline(query, data.customers.filter((c) => c.active));
   if (matchedCustomer) {
@@ -243,13 +367,17 @@ export function answerFarmQuestionLocally(
       .join('\n')}`;
   }
 
-  if (/(టీకా|వ్యాక్సిన్|vaccine|గేదె|పశువు|herd)/i.test(q)) {
-    const list = data.herd
-      .filter((a) => (activeShed === 'all' || a.shedId === activeShed) && getAnimalVaccineStatus(a).status !== 'clear')
-      .slice(0, 6);
-    if (list.length === 0) return `అన్ని ${vac.totalCattle} పశువుల వ్యాక్సినేషన్లు అప్-టు-డేట్ లో ఉన్నాయి అండి!`;
-    return `మొత్తం **${vac.overdue} ఓవర్‌డ్యూ**, **${vac.due} త్వరలో వేయాల్సిన టీకాలు** ఉన్నాయి:\n${list
-      .map((a) => `• ${a.tag} ${a.name} (${getShedName(data, a.shedId)}) — ${a.nextVaccineName} (${getAnimalVaccineStatus(a).label})`)
+  if (/(టీకా|వ్యాక్సిన్|vaccine|డీవార్మింగ్|deworm|రిమైండర్|reminder|గేదె|పశువు|దూడ|herd)/i.test(q)) {
+    const batches = getGroupedReminderBatches(data, activeShed, activeDate).slice(0, 5);
+    if (batches.length === 0) return `అన్ని ${vac.totalCattle} పశువుల వ్యాక్సినేషన్ & డీవార్మింగ్ షెడ్యూల్స్ అప్-టు-డేట్ లో ఉన్నాయి అండి!`;
+    return `మొత్తం **${vac.overdue} ఓవర్‌డ్యూ**, **${vac.due} త్వరలో వేయాల్సిన షెడ్యూల్స్** ఉన్నాయి:\n${batches
+      .map(
+        (b) =>
+          `• **${b.protocol}** (${formatDateShort(b.dueDate)}) — ${b.items.length} పశువులు (${b.adultsCount} పెద్దవి, ${b.calvesCount} దూడలు): ${b.items
+            .slice(0, 4)
+            .map((x) => x.animal.tag)
+            .join(', ')}`
+      )
       .join('\n')}`;
   }
 
@@ -305,8 +433,9 @@ INSTRUCTIONS:
 1. Read the owner's question AND previous conversation history carefully.
 2. Answer directly, accurately, and warmly in natural Telugu using the REAL numbers from LIVE FARM DATA above.
 3. If the owner asks about a specific customer (dues, bill, liters, phone, shed, off days), look them up in ALL CUSTOMERS BILLING and give exact numbers.
-4. If the owner's message is genuinely unclear or ambiguous, do NOT give a generic menu — ask 1 short, specific clarifying question in Telugu directly related to what they just said!
-5. Keep replies concise, scannable (short bullets with **bold** numbers), and conversational. Plain Telugu prose only (NO JSON).`;
+4. If the owner asks about any veterinary medicine, injection, symptom, or dose, ALWAYS check OWNER VET MEDICINE KIT first and cite their exact Adult Dose, Calf Dose, and Usage. If it is NOT in their kit, begin your reply with "మీ మెడిసిన్ కిట్ లో ఇది లేదు (జనరల్ సలహా — వెట్ డాక్టర్ ని సంప్రదించండి):" before giving brief guidance.
+5. If the owner's message is genuinely unclear or ambiguous, do NOT give a generic menu — ask 1 short, specific clarifying question in Telugu directly related to what they just said!
+6. Keep replies concise, scannable (short bullets with **bold** numbers), and conversational. Plain Telugu prose only (NO JSON).`;
 
   const contents: Array<{ role: 'user' | 'model'; parts: Array<{ text: string }> }> = [];
   for (const turn of (params.chatHistory || []).slice(-6)) {
@@ -363,7 +492,29 @@ export async function run4LaneDecisionRouter(params: {
 }): Promise<{ handled: boolean; draft?: AIDraft; escalateReason?: string }> {
   const start = performance.now();
 
-  // 0. HARD TAG GUARD: Exact numbered cattle tags ("35 నంబర్ గేదె", "MS-15") checked deterministically against DB!
+  // 0A. ₹0 INSTANT VET MEDICINE KIT LOOKUP (before any paid API call!)
+  if (isMedicineLookupIntent(params.text)) {
+    const matchedMeds = findMedicineByQuery(params.text, params.data.medicines || []);
+    if (matchedMeds.length > 0) {
+      return {
+        handled: true,
+        draft: {
+          lane: 'INSIGHT_OR_CHAT',
+          source: params.source,
+          utterance: params.text,
+          englishGloss: `Medicine Kit: ${matchedMeds.map((m) => m.name).join(', ')}`,
+          assistantReply: formatMedicineCardReply(matchedMeds),
+          engineLabel: 'Medicine Kit (₹0)',
+          confidence: '100%',
+          latencyLabel: '0.01s',
+          outputTokens: 0,
+          actions: []
+        }
+      };
+    }
+  }
+
+  // 0B. HARD TAG GUARD: Exact numbered cattle tags ("35 నంబర్ గేదె", "MS-15") checked deterministically against DB!
   const isVaccinePhrase = /(టీకా|వ్యాక్సిన్|vaccine|vac|fmd|hs|deworm|గేదె|ఆవు|దూడ|buffalo|cow|calf)/i.test(params.text);
   const explicitTagNum = params.text.match(/(?:ms-?|#|నంబర్\s*)(\d{1,3})|(\d{1,3})\s*(?:నంబర్|వ\s*గేదె|గేదె|ఆవు)/i);
   const rawTagDigits = explicitTagNum?.[1] || explicitTagNum?.[2];
@@ -1598,6 +1749,25 @@ export function parseCommandLocally(
       outputTokens: 0,
       actions: []
     };
+  }
+
+  // Specific vet medicine / symptom lookup (₹0 offline!)
+  if (isMedicineLookupIntent(text)) {
+    const matchedMeds = findMedicineByQuery(text, data.medicines || []);
+    if (matchedMeds.length > 0) {
+      return {
+        lane: 'INSIGHT_OR_CHAT',
+        source: 'text',
+        utterance: text,
+        englishGloss: `Medicine Kit: ${matchedMeds.map((m) => m.name).join(', ')}`,
+        assistantReply: formatMedicineCardReply(matchedMeds),
+        engineLabel: 'Medicine Kit (₹0)',
+        confidence: '100%',
+        latencyLabel: '0.01s',
+        outputTokens: 0,
+        actions: []
+      };
+    }
   }
 
   // Specific customer due / bill / liters question (works offline for ALL 75 Telugu names!)

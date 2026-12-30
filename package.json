@@ -6,7 +6,8 @@
   "scripts": {
     "dev": "vite",
     "build": "tsc -b && vite build",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "verify:docs": "node scripts/doc-dry-run.mjs"
   },
   "dependencies": {
     "firebase": "^11.4.0",

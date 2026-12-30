@@ -3,6 +3,7 @@ import type { User } from 'firebase/auth';
 import type {
   AIDraft,
   Animal,
+  AnimalSchedule,
   AuditEntry,
   Customer,
   Expense,
@@ -10,13 +11,26 @@ import type {
   ExpenseShed,
   FarmData,
   FarmSettings,
+  Medicine,
   Payment,
   SessionType,
   ShedFilter,
   ShedId
 } from '../types';
-import { addDaysISO, createCleanEmptyFarmData, createSeedFarmData, todayISO } from '../data/seed';
-import { getShedName, overrideKey } from '../utils/farmMath';
+import {
+  CURRENT_SCHEMA_VERSION,
+  createCleanEmptyFarmData,
+  createSeedFarmData,
+  migrateFarmData,
+  todayISO
+} from '../data/seed';
+import {
+  addMonthsISO,
+  getScheduleIntervalMonths,
+  getShedName,
+  overrideKey,
+  syncAnimalEarliestVaccine
+} from '../utils/farmMath';
 import {
   initFirebaseIfConfigured,
   pullFarmFromCloud,
@@ -27,14 +41,26 @@ import {
 } from '../services/firebaseSync';
 
 const STORAGE_KEY = 'ms_farms_pwa_v1';
+const BACKUP_V1_KEY = 'ms_farms_backup_v1';
 
 function loadInitialData(): FarmData {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
     if (raw) {
-      const parsed = JSON.parse(raw) as FarmData;
+      const parsed = JSON.parse(raw) as Partial<FarmData>;
       if (parsed && parsed.settings && Array.isArray(parsed.customers)) {
-        return parsed;
+        if ((parsed.schemaVersion ?? 1) < CURRENT_SCHEMA_VERSION) {
+          // Keep 1 safety backup before migrating v1 -> v2
+          try {
+            if (!localStorage.getItem(BACKUP_V1_KEY)) {
+              localStorage.setItem(BACKUP_V1_KEY, raw);
+            }
+          } catch {
+            // ignore quota
+          }
+          return migrateFarmData(parsed);
+        }
+        return migrateFarmData(parsed);
       }
     }
   } catch (e) {
@@ -66,7 +92,6 @@ export function useFarmStore() {
     toastTimer.current = window.setTimeout(() => setToast(null), 5000);
   }, []);
 
-  // Save locally on every change + debounce cloud push
   useEffect(() => {
     try {
       localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
@@ -85,7 +110,6 @@ export function useFarmStore() {
     }
   }, [data, cloudUser, firebaseReady]);
 
-  // Initialize Firebase when configured
   useEffect(() => {
     const res = initFirebaseIfConfigured(data.settings.firebaseConfigJson);
     setFirebaseReady(res.ready);
@@ -96,7 +120,7 @@ export function useFarmStore() {
         setSyncStatus('syncing');
         const remote = await pullFarmFromCloud(u.uid).catch(() => null);
         if (remote && remote.lastUpdatedAt && remote.lastUpdatedAt > data.lastUpdatedAt) {
-          setData(remote);
+          setData(migrateFarmData(remote));
         }
         setSyncStatus('synced');
       } else {
@@ -183,11 +207,8 @@ export function useFarmStore() {
       mutateWithAudit(
         (prev) => {
           const nextOverrides = { ...prev.deliveryOverrides };
-          if (currentlyOff) {
-            delete nextOverrides[key];
-          } else {
-            nextOverrides[key] = { off: true, qty: 0 };
-          }
+          if (currentlyOff) delete nextOverrides[key];
+          else nextOverrides[key] = { off: true, qty: 0 };
           return {
             next: { ...prev, deliveryOverrides: nextOverrides },
             entry: {
@@ -308,7 +329,7 @@ export function useFarmStore() {
     [activeDate, activeSession, data.closedSessions, mutateWithAudit, shedFilter]
   );
 
-  // ==================== CUSTOMER CRUD & BULK ADD ====================
+  // ==================== CUSTOMER CRUD & SHEET IMPORT ====================
   const addCustomer = useCallback(
     (cust: Omit<Customer, 'id' | 'active'>): Customer => {
       const newCustomer: Customer = {
@@ -334,101 +355,285 @@ export function useFarmStore() {
         customers: prev.customers.map((c) => (c.id === id ? { ...c, ...patch } : c)),
         lastUpdatedAt: new Date().toISOString()
       }));
-      showToast('Customer updated');
+      showToast('Customer details updated ✓');
     },
     [showToast]
   );
 
-  const bulkAddCustomers = useCallback(
-    (lines: string, defaultShed: ShedId) => {
-      const parsed: Customer[] = [];
-      lines
-        .split('\n')
-        .map((l) => l.trim())
-        .filter(Boolean)
-        .forEach((line, idx) => {
-          // Format: Name, MilkType(B/C), MorningL, EveningL, Phone, Lane
-          const parts = line.split(',').map((p) => p.trim());
-          const name = parts[0];
-          if (!name) return;
-          const milkType = /^c/i.test(parts[1] || '') ? 'cow' : 'buffalo';
-          const morningRegular = parseFloat(parts[2] || '1') || 1;
-          const eveningRegular = parts[3] !== undefined ? parseFloat(parts[3]) || 0 : 0.5;
-          const phone = parts[4] || '';
-          const lane = parts[5] || (defaultShed === 'shed1' ? 'Route 1' : 'Route 2');
-          parsed.push({
-            id: `cust-bulk-${Date.now()}-${idx}`,
-            name,
-            phone,
-            lane,
-            shedId: defaultShed,
-            milkType,
-            morningRegular,
-            eveningRegular,
-            active: true
-          });
-        });
-
-      if (parsed.length === 0) return;
-      setData((prev) => ({
-        ...prev,
-        customers: [...parsed, ...prev.customers],
-        lastUpdatedAt: new Date().toISOString()
-      }));
-      showToast(`Added ${parsed.length} customers to ${getShedName(data, defaultShed)}`);
+  const upsertCustomersBatch = useCallback(
+    (items: Array<Omit<Customer, 'id' | 'active'>>, mode: 'add' | 'update') => {
+      let added = 0;
+      let updated = 0;
+      setData((prev) => {
+        const nextList = [...prev.customers];
+        for (const item of items) {
+          const matchIdx =
+            mode === 'update'
+              ? nextList.findIndex(
+                  (c) =>
+                    c.name.toLowerCase() === item.name.toLowerCase() ||
+                    (item.phone && c.phone && c.phone.replace(/\D/g, '') === item.phone.replace(/\D/g, ''))
+                )
+              : -1;
+          if (matchIdx >= 0) {
+            nextList[matchIdx] = { ...nextList[matchIdx], ...item, active: true };
+            updated++;
+          } else {
+            nextList.unshift({
+              ...item,
+              id: `cust-imp-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+              active: true
+            });
+            added++;
+          }
+        }
+        return { ...prev, customers: nextList, lastUpdatedAt: new Date().toISOString() };
+      });
+      showToast(`Customers imported: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
     },
-    [data, showToast]
+    [showToast]
   );
 
-  // ==================== HERD & VACCINATIONS ====================
-  const logVaccine = useCallback(
-    (animalId: string, vaccineName?: string, nextDueDays = 90) => {
-      const animal = data.herd.find((a) => a.id === animalId);
-      if (!animal) return;
-      const vName = vaccineName || animal.nextVaccineName;
-      const prevAnimal = { ...animal, vaccinations: [...animal.vaccinations] };
+  // ==================== MEDICINE KIT CRUD & GOOGLE SHEETS IMPORT ====================
+  const addMedicine = useCallback(
+    (med: Omit<Medicine, 'id' | 'updatedAt'>): Medicine => {
+      const created: Medicine = {
+        ...med,
+        id: `med-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+        updatedAt: new Date().toISOString()
+      };
+      setData((prev) => ({
+        ...prev,
+        medicines: [created, ...prev.medicines],
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast(`Added medicine: ${created.name}`);
+      return created;
+    },
+    [showToast]
+  );
+
+  const updateMedicine = useCallback(
+    (id: string, patch: Partial<Medicine>) => {
+      setData((prev) => ({
+        ...prev,
+        medicines: prev.medicines.map((m) =>
+          m.id === id ? { ...m, ...patch, updatedAt: new Date().toISOString() } : m
+        ),
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast('Medicine updated ✓');
+    },
+    [showToast]
+  );
+
+  const deleteMedicine = useCallback(
+    (id: string) => {
+      setData((prev) => ({
+        ...prev,
+        medicines: prev.medicines.filter((m) => m.id !== id),
+        // Null out dangling medicineId references on schedules without deleting schedules
+        herd: prev.herd.map((a) => ({
+          ...a,
+          schedules: (a.schedules || []).map((s) =>
+            s.medicineId === id ? { ...s, medicineId: undefined } : s
+          )
+        })),
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast('Medicine removed');
+    },
+    [showToast]
+  );
+
+  const upsertMedicinesBatch = useCallback(
+    (items: Array<Omit<Medicine, 'id' | 'updatedAt'>>, mode: 'add' | 'update') => {
+      let added = 0;
+      let updated = 0;
+      const now = new Date().toISOString();
+      setData((prev) => {
+        const nextList = [...prev.medicines];
+        for (const item of items) {
+          const idx =
+            mode === 'update'
+              ? nextList.findIndex((m) => m.name.toLowerCase() === item.name.toLowerCase())
+              : -1;
+          if (idx >= 0) {
+            nextList[idx] = { ...nextList[idx], ...item, updatedAt: now };
+            updated++;
+          } else {
+            nextList.unshift({
+              ...item,
+              id: `med-imp-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+              updatedAt: now
+            });
+            added++;
+          }
+        }
+        return { ...prev, medicines: nextList, lastUpdatedAt: now };
+      });
+      showToast(`Medicines imported: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
+    },
+    [showToast]
+  );
+
+  // ==================== HERD & AGE-BASED MULTI-PROTOCOL SCHEDULES ====================
+  const logBatchSchedule = useCallback(
+    (params: {
+      animalIds: string[];
+      protocol: string;
+      doneDate: string;
+      adultIntervalMonths: number;
+      calfIntervalMonths: number;
+      medicineId?: string;
+      notes?: string;
+    }) => {
+      if (params.animalIds.length === 0) return;
+      const targets = data.herd.filter((a) => params.animalIds.includes(a.id));
+      if (targets.length === 0) return;
+
+      const prevSnapshots = targets.map((a) => ({
+        ...a,
+        vaccinations: [...a.vaccinations],
+        schedules: (a.schedules || []).map((s) => ({ ...s, history: [...s.history] }))
+      }));
+
+      const med = params.medicineId
+        ? data.medicines.find((m) => m.id === params.medicineId)
+        : undefined;
 
       mutateWithAudit(
-        (prev) => ({
-          next: {
-            ...prev,
-            herd: prev.herd.map((a) =>
-              a.id === animalId
-                ? {
-                    ...a,
-                    nextVaccineDue: addDaysISO(todayISO(), nextDueDays),
-                    vaccinations: [
-                      { id: `vac-${Date.now()}`, name: vName, date: todayISO(), notes: 'Recorded via MS Farms' },
-                      ...a.vaccinations
-                    ]
-                  }
-                : a
-            )
-          },
-          entry: {
-            source: 'manual',
-            engineUsed: 'Manual Tap',
-            shedContext: animal.shedId,
-            utterance: `Logged ${vName} for ${animal.tag} (${animal.name})`,
-            summary: `Vaccine done: ${animal.tag} (${animal.name})`,
-            diff: `${vName} → Next due in ${nextDueDays}d`,
-            snapshot: { animalPrev: [prevAnimal] }
-          }
-        }),
-        `Vaccine logged for ${animal.tag} (${animal.name})`
+        (prev) => {
+          const idSet = new Set(params.animalIds);
+          const nextHerd = prev.herd.map((animal) => {
+            if (!idSet.has(animal.id)) return animal;
+
+            const interval = getScheduleIntervalMonths(
+              {
+                adultIntervalMonths: params.adultIntervalMonths,
+                calfIntervalMonths: params.calfIntervalMonths
+              },
+              animal,
+              params.doneDate
+            );
+            const nextDueDate = addMonthsISO(params.doneDate, interval);
+            const doseGiven = med
+              ? interval === params.calfIntervalMonths && params.calfIntervalMonths !== params.adultIntervalMonths
+                ? med.calfDose
+                : med.adultDose
+              : undefined;
+
+            const existingIdx = (animal.schedules || []).findIndex(
+              (s) => s.protocol.toLowerCase() === params.protocol.toLowerCase()
+            );
+            const nextSchedules = [...(animal.schedules || [])];
+            const historyItem = { date: params.doneDate, doseGiven, notes: params.notes };
+
+            if (existingIdx >= 0) {
+              const cur = nextSchedules[existingIdx];
+              nextSchedules[existingIdx] = {
+                ...cur,
+                lastDoneDate: params.doneDate,
+                nextDueDate,
+                adultIntervalMonths: params.adultIntervalMonths,
+                calfIntervalMonths: params.calfIntervalMonths,
+                medicineId: params.medicineId ?? cur.medicineId,
+                history: [historyItem, ...cur.history]
+              };
+            } else {
+              nextSchedules.push({
+                id: `sch-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                protocol: params.protocol,
+                lastDoneDate: params.doneDate,
+                nextDueDate,
+                adultIntervalMonths: params.adultIntervalMonths,
+                calfIntervalMonths: params.calfIntervalMonths,
+                medicineId: params.medicineId,
+                history: [historyItem]
+              });
+            }
+
+            return syncAnimalEarliestVaccine({
+              ...animal,
+              schedules: nextSchedules,
+              vaccinations: [
+                {
+                  id: `vac-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+                  name: params.protocol,
+                  date: params.doneDate,
+                  notes: doseGiven ? `${med?.name} (${doseGiven})` : params.notes
+                },
+                ...animal.vaccinations
+              ]
+            });
+          });
+
+          return {
+            next: { ...prev, herd: nextHerd },
+            entry: {
+              source: 'manual',
+              engineUsed: 'Batch Schedule',
+              shedContext: shedFilter,
+              utterance: `Logged ${params.protocol} for ${targets.length} cattle on ${params.doneDate}`,
+              summary: `${params.protocol} logged (${targets.length} cattle)`,
+              diff: `Adult +${params.adultIntervalMonths}m · Calf +${params.calfIntervalMonths}m`,
+              snapshot: { animalPrev: prevSnapshots }
+            }
+          };
+        },
+        `${params.protocol} logged for ${targets.length} cattle ✓`
       );
     },
-    [data.herd, mutateWithAudit]
+    [data.herd, data.medicines, mutateWithAudit, shedFilter]
+  );
+
+  const logVaccine = useCallback(
+    (animalId: string, protocolName?: string) => {
+      const animal = data.herd.find((a) => a.id === animalId);
+      if (!animal) return;
+      const proto = protocolName || animal.nextVaccineName || 'Deworming';
+      const existing = (animal.schedules || []).find(
+        (s) => s.protocol.toLowerCase() === proto.toLowerCase()
+      );
+      const isDeworm = /deworm/i.test(proto);
+      logBatchSchedule({
+        animalIds: [animalId],
+        protocol: proto,
+        doneDate: todayISO(),
+        adultIntervalMonths: existing?.adultIntervalMonths ?? (isDeworm ? 3 : 6),
+        calfIntervalMonths: existing?.calfIntervalMonths ?? (isDeworm ? 1 : 6),
+        medicineId: existing?.medicineId ?? (isDeworm ? 'med-deworm' : undefined)
+      });
+    },
+    [data.herd, logBatchSchedule]
   );
 
   const addAnimal = useCallback(
-    (animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations'>): Animal => {
-      const newAnimal: Animal = {
+    (animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations' | 'schedules'> & { schedules?: AnimalSchedule[] }): Animal => {
+      const isCalf = animal.type === 'Calf';
+      const defaultSchedules: AnimalSchedule[] =
+        animal.schedules && animal.schedules.length > 0
+          ? animal.schedules
+          : [
+              {
+                id: `sch-new-${Date.now()}`,
+                protocol: animal.nextVaccineName || 'Deworming',
+                nextDueDate: animal.nextVaccineDue || addMonthsISO(todayISO(), isCalf ? 1 : 3),
+                adultIntervalMonths: /deworm/i.test(animal.nextVaccineName || '') ? 3 : 6,
+                calfIntervalMonths: /deworm/i.test(animal.nextVaccineName || '') ? 1 : 6,
+                medicineId: /deworm/i.test(animal.nextVaccineName || '') ? 'med-deworm' : undefined,
+                history: []
+              }
+            ];
+
+      const newAnimal: Animal = syncAnimalEarliestVaccine({
         ...animal,
         id: `animal-${Date.now()}`,
         sparkline: Array(7).fill(animal.dailyYieldL),
-        vaccinations: []
-      };
+        vaccinations: [],
+        schedules: defaultSchedules
+      });
+
       setData((prev) => ({
         ...prev,
         herd: [newAnimal, ...prev.herd],
@@ -516,7 +721,7 @@ export function useFarmStore() {
     [data.customers, mutateWithAudit]
   );
 
-  // ==================== COMMIT AI DRAFT (MULTI-ACTION + ATOMIC UNDO!) ====================
+  // ==================== COMMIT AI DRAFT ====================
   const commitAIDraft = useCallback(
     (draft: AIDraft) => {
       const enabled = draft.actions.filter((a) => a.enabled);
@@ -574,21 +779,59 @@ export function useFarmStore() {
             } else if (act.type === 'vaccine_log' && act.animalId) {
               const a = nextHerd.find((x) => x.id === act.animalId);
               if (a) {
-                snapAnimals.push({ ...a, vaccinations: [...a.vaccinations] });
-                const vName = act.vaccineName || a.nextVaccineName;
+                snapAnimals.push({
+                  ...a,
+                  vaccinations: [...a.vaccinations],
+                  schedules: (a.schedules || []).map((s) => ({ ...s, history: [...s.history] }))
+                });
+                const vName = act.vaccineName || a.nextVaccineName || 'Deworming';
+                const isDeworm = /deworm/i.test(vName);
+                const existing = (a.schedules || []).find(
+                  (s) => s.protocol.toLowerCase() === vName.toLowerCase()
+                );
+                const adultM = existing?.adultIntervalMonths ?? (isDeworm ? 3 : 6);
+                const calfM = existing?.calfIntervalMonths ?? (isDeworm ? 1 : 6);
+                const interval = getScheduleIntervalMonths(
+                  { adultIntervalMonths: adultM, calfIntervalMonths: calfM },
+                  a,
+                  todayISO()
+                );
+                const nextDue = addMonthsISO(todayISO(), interval);
+                const nextSchedules = [...(a.schedules || [])];
+                if (existing) {
+                  const idx = nextSchedules.indexOf(existing);
+                  nextSchedules[idx] = {
+                    ...existing,
+                    lastDoneDate: todayISO(),
+                    nextDueDate: nextDue,
+                    history: [{ date: todayISO(), notes: 'Logged via AI' }, ...existing.history]
+                  };
+                } else {
+                  nextSchedules.push({
+                    id: `sch-ai-${Date.now()}`,
+                    protocol: vName,
+                    lastDoneDate: todayISO(),
+                    nextDueDate: nextDue,
+                    adultIntervalMonths: adultM,
+                    calfIntervalMonths: calfM,
+                    medicineId: isDeworm ? 'med-deworm' : undefined,
+                    history: [{ date: todayISO(), notes: 'Logged via AI' }]
+                  });
+                }
+
                 nextHerd = nextHerd.map((x) =>
                   x.id === a.id
-                    ? {
+                    ? syncAnimalEarliestVaccine({
                         ...x,
-                        nextVaccineDue: addDaysISO(todayISO(), 90),
+                        schedules: nextSchedules,
                         vaccinations: [
                           { id: `vac-ai-${Date.now()}`, name: vName, date: todayISO(), notes: 'Logged via AI' },
                           ...x.vaccinations
                         ]
-                      }
+                      })
                     : x
                 );
-                diffs.push(`${a.tag}: ${vName} Done`);
+                diffs.push(`${a.tag}: ${vName} Done (+${interval}m)`);
               }
             } else if (act.type === 'expense_add' && act.amount) {
               const expId = `exp-ai-${Date.now()}-${Math.floor(Math.random() * 999)}`;
@@ -613,12 +856,11 @@ export function useFarmStore() {
               dailyYields: nextYields,
               herd: nextHerd,
               expenses: nextExpenses,
-              apiCostToday:
-                draft.engineLabel.includes('Decision-2')
-                  ? +(prev.apiCostToday + 0.01).toFixed(2)
-                  : draft.engineLabel.includes('Gemini')
-                    ? +(prev.apiCostToday + 0.04).toFixed(2)
-                    : prev.apiCostToday
+              apiCostToday: draft.engineLabel.includes('Decision-2')
+                ? +(prev.apiCostToday + 0.01).toFixed(2)
+                : draft.engineLabel.includes('Gemini') || draft.engineLabel.includes('Insights')
+                  ? +(prev.apiCostToday + 0.04).toFixed(2)
+                  : prev.apiCostToday
             },
             entry: {
               source: draft.source,
@@ -669,9 +911,7 @@ export function useFarmStore() {
         }
 
         const nextClosed = { ...prev.closedSessions };
-        if (snap?.closedSessions) {
-          Object.assign(nextClosed, snap.closedSessions);
-        }
+        if (snap?.closedSessions) Object.assign(nextClosed, snap.closedSessions);
 
         let nextHerd = prev.herd;
         if (snap?.animalPrev?.length) {
@@ -705,17 +945,13 @@ export function useFarmStore() {
     [showToast]
   );
 
-  // ==================== SETTINGS, BACKUP & CLOUD ====================
-  const updateSettings = useCallback(
-    (patch: Partial<FarmSettings>) => {
-      setData((prev) => ({
-        ...prev,
-        settings: { ...prev.settings, ...patch },
-        lastUpdatedAt: new Date().toISOString()
-      }));
-    },
-    []
-  );
+  const updateSettings = useCallback((patch: Partial<FarmSettings>) => {
+    setData((prev) => ({
+      ...prev,
+      settings: { ...prev.settings, ...patch },
+      lastUpdatedAt: new Date().toISOString()
+    }));
+  }, []);
 
   const resetToDemoData = useCallback(() => {
     setData((prev) => ({ ...createSeedFarmData(), settings: prev.settings }));
@@ -724,14 +960,14 @@ export function useFarmStore() {
 
   const resetToCleanFarm = useCallback(() => {
     setData((prev) => createCleanEmptyFarmData(prev.settings));
-    showToast('Cleared to empty farm — ready for your real records!');
+    showToast('Cleared to empty farm — vet medicine kit kept ready!');
   }, [showToast]);
 
   const importJsonBackup = useCallback(
     (jsonStr: string) => {
-      const parsed = JSON.parse(jsonStr) as FarmData;
+      const parsed = JSON.parse(jsonStr) as Partial<FarmData>;
       if (!parsed.customers || !parsed.settings) throw new Error('Invalid MS Farms backup file');
-      setData(parsed);
+      setData(migrateFarmData(parsed));
       showToast('Backup restored successfully ✓');
     },
     [showToast]
@@ -767,7 +1003,12 @@ export function useFarmStore() {
     toggleCloseSession,
     addCustomer,
     updateCustomer,
-    bulkAddCustomers,
+    upsertCustomersBatch,
+    addMedicine,
+    updateMedicine,
+    deleteMedicine,
+    upsertMedicinesBatch,
+    logBatchSchedule,
     logVaccine,
     addAnimal,
     moveAnimalShed,
