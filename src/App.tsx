@@ -336,6 +336,8 @@ export default function App() {
           shedFilter={store.shedFilter}
           onClose={() => setAiSheet((s) => ({ ...s, open: false }))}
           onCommit={store.commitAIDraft}
+          onAddCustomer={store.addCustomer}
+          onAddAnimal={store.addAnimal}
           onUpdateSettings={store.updateSettings}
           onShowToast={(msg) => store.showToast(msg)}
         />

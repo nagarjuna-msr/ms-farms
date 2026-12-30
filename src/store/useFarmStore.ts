@@ -310,7 +310,7 @@ export function useFarmStore() {
 
   // ==================== CUSTOMER CRUD & BULK ADD ====================
   const addCustomer = useCallback(
-    (cust: Omit<Customer, 'id' | 'active'>) => {
+    (cust: Omit<Customer, 'id' | 'active'>): Customer => {
       const newCustomer: Customer = {
         ...cust,
         id: `cust-${Date.now()}-${Math.floor(Math.random() * 999)}`,
@@ -322,6 +322,7 @@ export function useFarmStore() {
         lastUpdatedAt: new Date().toISOString()
       }));
       showToast(`Added customer: ${newCustomer.name}`);
+      return newCustomer;
     },
     [showToast]
   );
@@ -421,7 +422,7 @@ export function useFarmStore() {
   );
 
   const addAnimal = useCallback(
-    (animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations'>) => {
+    (animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations'>): Animal => {
       const newAnimal: Animal = {
         ...animal,
         id: `animal-${Date.now()}`,
@@ -434,6 +435,7 @@ export function useFarmStore() {
         lastUpdatedAt: new Date().toISOString()
       }));
       showToast(`Added ${newAnimal.tag} (${newAnimal.name}) to ${getShedName(data, newAnimal.shedId)}`);
+      return newAnimal;
     },
     [data, showToast]
   );

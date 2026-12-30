@@ -159,7 +159,28 @@ export interface AIProposedAction {
   confidence?: number;
 }
 
+export type RouterLane =
+  | 'DIRECT_ACTION'
+  | 'INSIGHT_OR_CHAT'
+  | 'AMBIGUOUS_CLARIFY'
+  | 'ENTITY_NOT_FOUND';
+
+export interface QuickChoiceChip {
+  id: string;
+  label: string;
+  sublabel?: string;
+  kind: 'resolved_action' | 'create_customer' | 'create_animal' | 'send_prompt';
+  action?: AIProposedAction;
+  promptText?: string;
+  spokenName?: string;
+  carriedActionType?: AIProposedAction['type'];
+  carriedSession?: SessionType;
+  carriedDelta?: number;
+  carriedVaccineName?: string;
+}
+
 export interface AIDraft {
+  lane?: RouterLane;
   source: InputSource;
   utterance: string;
   englishGloss: string;
@@ -169,4 +190,5 @@ export interface AIDraft {
   latencyLabel: string;
   outputTokens?: number;
   actions: AIProposedAction[];
+  chips?: QuickChoiceChip[];
 }

@@ -5,22 +5,37 @@ import {
   Copy,
   MessageSquare,
   Mic,
+  Plus,
   RotateCcw,
   Send,
   Volume2,
   X,
   Zap
 } from 'lucide-react';
-import type { AIDraft, ExpenseShed, FarmData, FarmSettings, SessionType, ShedFilter } from '../types';
+import type {
+  AIDraft,
+  AIProposedAction,
+  Animal,
+  AnimalType,
+  Customer,
+  ExpenseShed,
+  FarmData,
+  FarmSettings,
+  MilkType,
+  QuickChoiceChip,
+  SessionType,
+  ShedFilter,
+  ShedId
+} from '../types';
 import {
   blobToBase64,
-  callGeminiDecision2,
   callGeminiMultimodal,
   isWebSpeechSupported,
   parseCommandLocally,
+  run4LaneDecisionRouter,
   type ChatTurn
 } from '../services/aiService';
-import { currentMonthISO } from '../data/seed';
+import { addDaysISO, currentMonthISO, todayISO } from '../data/seed';
 import {
   formatINR,
   getHerdVaccineSummary,
@@ -38,6 +53,8 @@ interface AISheetProps {
   shedFilter: ShedFilter;
   onClose: () => void;
   onCommit: (draft: AIDraft) => void;
+  onAddCustomer: (c: Omit<Customer, 'id' | 'active'>) => Customer;
+  onAddAnimal: (a: Omit<Animal, 'id' | 'sparkline' | 'vaccinations'>) => Animal;
   onUpdateSettings: (patch: Partial<FarmSettings>) => void;
   onShowToast: (msg: string) => void;
 }
@@ -48,6 +65,7 @@ interface ChatMessage {
   text: string;
   voiceDuration?: string;
   draft?: AIDraft;
+  chips?: QuickChoiceChip[];
   actionStatus?: 'pending' | 'saved' | 'discarded' | 'superseded';
   savedSummary?: string;
   engineLabel?: string;
@@ -55,13 +73,27 @@ interface ChatMessage {
   time: string;
 }
 
+interface InlineCreateState {
+  kind: 'customer' | 'animal';
+  msgId?: string; // undefined = fast mode
+  name: string;
+  phone: string;
+  shedId: ShedId;
+  milkType: MilkType;
+  animalType: AnimalType;
+  carriedActionType?: AIProposedAction['type'];
+  carriedSession?: SessionType;
+  carriedDelta?: number;
+  carriedVaccineName?: string;
+}
+
 const CHAT_STORAGE_KEY = 'ms_farms_chat_v2';
-const MAX_CHAT_HISTORY = 12; // 6 user + 6 assistant pairs
+const MAX_CHAT_HISTORY = 12;
 
 const QUICK_PROMPTS = [
-  { label: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు', sub: 'Ask live summary', isQuestion: true },
-  { label: 'షెడ్ 1 ఉదయం పాలు 38.5L', sub: 'Log Shed 1 yield', isQuestion: false },
-  { label: 'రవి గారికి ఈరోజు పాలు వద్దు', sub: 'Mark Ravi OFF', isQuestion: false },
+  { label: 'ఈరోజు ఫామ్ సమ్మరీ చెప్పు', sub: 'Instant live summary', isQuestion: true },
+  { label: 'షెడ్ 1 vs షెడ్ 2 కంపేర్ చెయ్', sub: 'Deep insight analysis', isQuestion: true },
+  { label: 'రవి గారికి ఈరోజు పాలు వద్దు', sub: 'Fast Action · Decision-2', isQuestion: false },
   { label: 'షెడ్ 2 దాణా ఖర్చు 2500', sub: 'Log Feed expense', isQuestion: false }
 ];
 
@@ -95,8 +127,7 @@ function speakTelugu(text: string) {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return;
   try {
     window.speechSynthesis.cancel();
-    const clean = text.replace(/\*\*/g, '');
-    const u = new SpeechSynthesisUtterance(clean);
+    const u = new SpeechSynthesisUtterance(text.replace(/\*\*/g, ''));
     u.lang = 'te-IN';
     u.rate = 1.0;
     window.speechSynthesis.speak(u);
@@ -106,7 +137,6 @@ function speakTelugu(text: string) {
 }
 
 function renderRichText(text: string) {
-  // Support **bold** segments cleanly without dangerouslySetInnerHTML
   const parts = text.split(/(\*\*[^*]+\*\*)/g);
   return parts.map((part, idx) => {
     if (part.startsWith('**') && part.endsWith('**')) {
@@ -129,6 +159,8 @@ export const AISheet: React.FC<AISheetProps> = ({
   shedFilter,
   onClose,
   onCommit,
+  onAddCustomer,
+  onAddAnimal,
   onUpdateSettings,
   onShowToast
 }) => {
@@ -137,6 +169,7 @@ export const AISheet: React.FC<AISheetProps> = ({
     draft: AIDraft;
     status: 'pending' | 'saved' | 'discarded';
   } | null>(null);
+  const [inlineCreate, setInlineCreate] = useState<InlineCreateState | null>(null);
   const [inputText, setInputText] = useState('');
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
@@ -164,7 +197,6 @@ export const AISheet: React.FC<AISheetProps> = ({
   const useGeminiDirectAudio =
     hasGeminiKey && (activeEngine === 'gemini' || activeEngine === 'hybrid');
 
-  // Live snapshot summary strip for Chat mode
   const todayStats = getSessionStats(data, activeDate, activeSession, shedFilter);
   const monthFin = getMonthlyFinances(data, currentMonthISO(), shedFilter);
   const vacSummary = getHerdVaccineSummary(data, shedFilter);
@@ -181,7 +213,7 @@ export const AISheet: React.FC<AISheetProps> = ({
     if (open && isChatMode) {
       window.setTimeout(() => canvasEndRef.current?.scrollIntoView({ behavior: 'smooth' }), 80);
     }
-  }, [open, isChatMode, messages.length, busyLabel]);
+  }, [open, isChatMode, messages.length, busyLabel, inlineCreate]);
 
   const cleanupRecording = () => {
     if (timerRef.current) {
@@ -214,6 +246,7 @@ export const AISheet: React.FC<AISheetProps> = ({
     if (open) {
       setErrorMsg(null);
       setBusyLabel(null);
+      setInlineCreate(null);
       if (initialMode === 'camera') {
         window.setTimeout(() => fileInputRef.current?.click(), 200);
       }
@@ -236,34 +269,35 @@ export const AISheet: React.FC<AISheetProps> = ({
   const setModeChat = (chatOn: boolean) => {
     onUpdateSettings({ toggles: { ...data.settings.toggles, aiReplyEnabled: chatOn } });
     setErrorMsg(null);
+    setInlineCreate(null);
     if (chatOn) setFastResult(null);
   };
 
   const handleClearChat = () => {
     setMessages([]);
+    setInlineCreate(null);
     localStorage.removeItem(CHAT_STORAGE_KEY);
     onShowToast('కొత్త సంభాషణ మొదలైంది · New chat started');
   };
 
-  const getGeminiChatHistory = (): ChatTurn[] => {
-    return messages.slice(-6).map((m) => ({
+  const getGeminiChatHistory = (): ChatTurn[] =>
+    messages.slice(-6).map((m) => ({
       role: m.role === 'user' ? 'user' : 'model',
       text:
         m.role === 'user'
           ? m.text
           : `${m.text}${m.draft?.englishGloss ? ` [${m.draft.englishGloss}]` : ''}`
     }));
-  };
 
-  // ==================== UNIFIED MESSAGE SUBMISSION ====================
+  // ==================== UNIFIED 4-LANE SUBMISSION ====================
   const handleSendText = async (rawText: string, source: 'voice' | 'text', voiceDur?: string) => {
     const clean = rawText.trim();
     if (!clean) return;
     setErrorMsg(null);
+    setInlineCreate(null);
     setInputText('');
 
     if (isChatMode) {
-      // CHAT ON: Append user bubble immediately & supersede any old pending cards
       const userMsg: ChatMessage = {
         id: `u-${Date.now()}`,
         role: 'user',
@@ -279,77 +313,41 @@ export const AISheet: React.FC<AISheetProps> = ({
           userMsg
         ].slice(-MAX_CHAT_HISTORY)
       );
-      setBusyLabel('ఆలోచిస్తున్నాను...');
-
-      let res: AIDraft;
-      if (hasGeminiKey) {
-        try {
-          res = await callGeminiMultimodal({
-            apiKey: data.settings.geminiApiKey,
-            data,
-            activeDate,
-            activeSession,
-            activeShed: shedFilter,
-            text: clean,
-            source,
-            includeReply: true,
-            chatHistory: getGeminiChatHistory(),
-            engineLabelOverride: 'Telugu Chat AI'
-          });
-        } catch (err) {
-          setErrorMsg(err instanceof Error ? err.message : 'Network error — using offline assistant');
-          res = parseCommandLocally(clean, data, activeSession, shedFilter);
-        }
-      } else {
-        res = parseCommandLocally(clean, data, activeSession, shedFilter);
-      }
-
-      setBusyLabel(null);
-      const replyText =
-        res.assistantReply ||
-        (res.actions.length > 0
-          ? `సరే అండి! కింద ఉన్న వివరాలు చెక్ చేసి Confirm కొట్టండి.`
-          : res.englishGloss);
-
-      const botMsg: ChatMessage = {
-        id: `a-${Date.now()}`,
-        role: 'assistant',
-        text: replyText,
-        draft: res.actions.length > 0 ? res : undefined,
-        actionStatus: res.actions.length > 0 ? 'pending' : undefined,
-        engineLabel: res.engineLabel,
-        latencyLabel: res.latencyLabel,
-        time: nowStr()
-      };
-      setMessages((prev) => [...prev, botMsg].slice(-MAX_CHAT_HISTORY));
-      return;
+      setBusyLabel(useDecisionsRouter && hasGeminiKey ? '4-Lane Smart Router...' : 'ఆలోచిస్తున్నాను...');
+    } else {
+      setFastResult(null);
+      setBusyLabel(useDecisionsRouter && hasGeminiKey ? 'Decision-2 Smart Router...' : 'ప్రాసెస్ అవుతోంది...');
     }
 
-    // FAST ACTION MODE (Chat OFF): Decision-2 Smart Router first (0 output tokens · ~0.5s)!
-    setFastResult(null);
-    setBusyLabel(useDecisionsRouter && hasGeminiKey ? 'Decision-2 విశ్లేషిస్తోంది...' : 'ప్రాసెస్ అవుతోంది...');
-
     let res: AIDraft | null = null;
+
+    // 1. Run our 4-Lane Decision-2 Brain FIRST in BOTH Fast & Chat modes!
+    // (Handles Clear Actions at ₹0.008, Instant Summaries at ₹0, Deep Insights cleanly, Ambiguous Clarify chips, AND Missing-Entity Guard!)
     if (hasGeminiKey && useDecisionsRouter) {
       try {
-        const dec = await callGeminiDecision2({
+        const routed = await run4LaneDecisionRouter({
           apiKey: data.settings.geminiApiKey,
           data,
           activeDate,
           activeSession,
           activeShed: shedFilter,
           text: clean,
-          source
+          source,
+          includeWarmReply: isChatMode,
+          chatHistory: isChatMode ? getGeminiChatHistory() : undefined
         });
-        if (dec.handled && dec.draft) res = dec.draft;
+        if (routed.handled && routed.draft) {
+          res = routed.draft;
+        }
       } catch {
-        // escalate cleanly
+        // escalate cleanly to Flash-Lite
       }
     }
 
+    // 2. Escalation path (Multi-action, follow-up correction needing chat memory, or Decision-2 off)
     if (!res && hasGeminiKey) {
       try {
-        setBusyLabel('Gemini Smart Escalation...');
+        setBusyLabel(isChatMode ? 'తెలుగు అసిస్టెంట్ ఆలోచిస్తోంది...' : 'Smart Escalation...');
         res = await callGeminiMultimodal({
           apiKey: data.settings.geminiApiKey,
           data,
@@ -358,23 +356,223 @@ export const AISheet: React.FC<AISheetProps> = ({
           activeShed: shedFilter,
           text: clean,
           source,
-          includeReply: false,
-          engineLabelOverride: 'Smart Escalation'
+          includeReply: isChatMode,
+          chatHistory: isChatMode ? getGeminiChatHistory() : undefined,
+          engineLabelOverride: isChatMode ? 'Telugu Chat AI' : 'Smart Escalation'
         });
       } catch (err) {
-        setErrorMsg(err instanceof Error ? err.message : 'Network error — used local parser');
+        setErrorMsg(err instanceof Error ? err.message : 'Network error — using offline assistant');
       }
     }
 
+    // 3. Offline Zero-Cost Local Fallback
     if (!res) {
       res = parseCommandLocally(clean, data, activeSession, shedFilter);
     }
 
     setBusyLabel(null);
-    setFastResult({ draft: res, status: 'pending' });
+
+    if (isChatMode) {
+      const replyText =
+        res.assistantReply ||
+        (res.actions.length > 0
+          ? `సరే అండి! కింద వివరాలు చెక్ చేసి Confirm కొట్టండి.`
+          : res.englishGloss);
+
+      const botMsg: ChatMessage = {
+        id: `a-${Date.now()}`,
+        role: 'assistant',
+        text: replyText,
+        draft: res.actions.length > 0 ? res : undefined,
+        chips: res.chips,
+        actionStatus: res.actions.length > 0 ? 'pending' : undefined,
+        engineLabel: res.engineLabel,
+        latencyLabel: res.latencyLabel,
+        time: nowStr()
+      };
+      setMessages((prev) => [...prev, botMsg].slice(-MAX_CHAT_HISTORY));
+    } else {
+      setFastResult({ draft: res, status: 'pending' });
+    }
   };
 
-  // ==================== VOICE RECORDING (CONTINUOUS · MANUAL STOP) ====================
+  // ==================== QUICK CHOICE CHIP HANDLER (LANE 3 & LANE 4!) ====================
+  const handleChipTap = (chip: QuickChoiceChip, msgId?: string) => {
+    setErrorMsg(null);
+
+    // Case A: Prompt suggestion chip
+    if (chip.kind === 'send_prompt' && chip.promptText) {
+      void handleSendText(chip.promptText, 'text');
+      return;
+    }
+
+    // Case B: Resolved action chip (Zero extra API call — jumps straight to Action Card!)
+    if (chip.kind === 'resolved_action' && chip.action) {
+      const resolvedDraft: AIDraft = {
+        lane: 'DIRECT_ACTION',
+        source: 'text',
+        utterance: chip.label,
+        englishGloss: `${chip.label}${chip.sublabel ? ` · ${chip.sublabel}` : ''}`,
+        assistantReply: `సరే అండి! **${chip.label}** వివరాలు రెడీ చేశాను — Confirm కొట్టండి!`,
+        engineLabel: '1-Tap Choice (₹0)',
+        confidence: '100%',
+        latencyLabel: '0.01s',
+        outputTokens: 0,
+        actions: [chip.action]
+      };
+
+      if (isChatMode) {
+        setMessages((prev) =>
+          [
+            ...prev.map((m) => (m.id === msgId ? { ...m, chips: undefined } : m)),
+            {
+              id: `a-${Date.now()}`,
+              role: 'assistant' as const,
+              text: resolvedDraft.assistantReply!,
+              draft: resolvedDraft,
+              actionStatus: 'pending' as const,
+              engineLabel: resolvedDraft.engineLabel,
+              latencyLabel: resolvedDraft.latencyLabel,
+              time: nowStr()
+            }
+          ].slice(-MAX_CHAT_HISTORY)
+        );
+      } else {
+        setFastResult({ draft: resolvedDraft, status: 'pending' });
+      }
+      return;
+    }
+
+    // Case C: Create Missing Customer / Cattle inline & carry forward original action!
+    if (chip.kind === 'create_customer' || chip.kind === 'create_animal') {
+      setInlineCreate({
+        kind: chip.kind === 'create_customer' ? 'customer' : 'animal',
+        msgId,
+        name: chip.spokenName || '',
+        phone: '',
+        shedId: shedFilter === 'shed2' ? 'shed2' : 'shed1',
+        milkType: 'buffalo',
+        animalType: 'Buffalo',
+        carriedActionType: chip.carriedActionType,
+        carriedSession: chip.carriedSession || activeSession,
+        carriedDelta: chip.carriedDelta ?? 0.5,
+        carriedVaccineName: chip.carriedVaccineName || 'FMD Booster'
+      });
+    }
+  };
+
+  const handleSaveInlineCreate = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!inlineCreate || !inlineCreate.name.trim()) return;
+
+    let carriedAction: AIProposedAction | null = null;
+    let replyMsg = '';
+
+    if (inlineCreate.kind === 'customer') {
+      const created = onAddCustomer({
+        name: inlineCreate.name.trim(),
+        phone: inlineCreate.phone.trim(),
+        lane: inlineCreate.shedId === 'shed1' ? 'Route 1' : 'Route 2',
+        shedId: inlineCreate.shedId,
+        milkType: inlineCreate.milkType,
+        morningRegular: 1.0,
+        eveningRegular: 0.5
+      });
+
+      const sess = inlineCreate.carriedSession || activeSession;
+      if (inlineCreate.carriedActionType === 'delivery_delta') {
+        carriedAction = {
+          id: `act-${Date.now()}`,
+          enabled: true,
+          type: 'delivery_delta',
+          shedId: created.shedId,
+          session: sess,
+          customerId: created.id,
+          customerName: created.name,
+          delta: inlineCreate.carriedDelta ?? 0.5
+        };
+      } else {
+        carriedAction = {
+          id: `act-${Date.now()}`,
+          enabled: true,
+          type: 'delivery_off',
+          shedId: created.shedId,
+          session: sess,
+          customerId: created.id,
+          customerName: created.name
+        };
+      }
+      replyMsg = `**${created.name}** కొత్త కస్టమర్‌గా యాడ్ అయ్యారు! ఇప్పుడు కింద యాక్షన్ Confirm కొట్టండి:`;
+    } else {
+      const rawName = inlineCreate.name.trim();
+      const isTag = /^ms-?\d+/i.test(rawName);
+      const tag = isTag ? rawName.toUpperCase() : `MS-${String(data.herd.length + 1).padStart(2, '0')}`;
+      const animalName = isTag ? `Buffalo ${tag.replace('MS-', '')}` : rawName;
+      const vacName = inlineCreate.carriedVaccineName || 'FMD Booster';
+
+      const created = onAddAnimal({
+        tag,
+        name: animalName,
+        shedId: inlineCreate.shedId,
+        type: inlineCreate.animalType,
+        breed: inlineCreate.animalType === 'Buffalo' ? 'Murrah' : inlineCreate.animalType,
+        dailyYieldL: inlineCreate.animalType === 'Calf' ? 0 : 4.5,
+        calvingStatus: inlineCreate.animalType === 'Calf' ? 'Growing Calf' : 'Milking · Healthy',
+        nextVaccineName: vacName,
+        nextVaccineDue: addDaysISO(todayISO(), 90)
+      });
+
+      carriedAction = {
+        id: `act-${Date.now()}`,
+        enabled: true,
+        type: 'vaccine_log',
+        shedId: created.shedId,
+        animalId: created.id,
+        animalTag: created.tag,
+        animalName: created.name,
+        vaccineName: vacName
+      };
+      replyMsg = `**${created.tag} (${created.name})** కొత్తగా యాడ్ అయ్యింది! ఇప్పుడు **${vacName}** నమోదు చేయడానికి Confirm కొట్టండి:`;
+    }
+
+    const followDraft: AIDraft = {
+      lane: 'DIRECT_ACTION',
+      source: 'text',
+      utterance: `Created ${inlineCreate.name} & continued action`,
+      englishGloss: replyMsg.replace(/\*\*/g, ''),
+      assistantReply: replyMsg,
+      engineLabel: 'Created + Ready',
+      confidence: '100%',
+      latencyLabel: '0.01s',
+      outputTokens: 0,
+      actions: carriedAction ? [carriedAction] : []
+    };
+
+    const targetMsgId = inlineCreate.msgId;
+    setInlineCreate(null);
+
+    if (isChatMode) {
+      setMessages((prev) =>
+        [
+          ...prev.map((m) => (m.id === targetMsgId ? { ...m, chips: undefined } : m)),
+          {
+            id: `a-${Date.now()}`,
+            role: 'assistant' as const,
+            text: replyMsg,
+            draft: followDraft,
+            actionStatus: 'pending' as const,
+            engineLabel: followDraft.engineLabel,
+            latencyLabel: followDraft.latencyLabel,
+            time: nowStr()
+          }
+        ].slice(-MAX_CHAT_HISTORY)
+      );
+    } else {
+      setFastResult({ draft: followDraft, status: 'pending' });
+    }
+  };
+
+  // ==================== VOICE RECORDING ====================
   const startTimer = () => {
     setRecSeconds(0);
     if (timerRef.current) window.clearInterval(timerRef.current);
@@ -426,7 +624,7 @@ export const AISheet: React.FC<AISheetProps> = ({
           try {
             startContinuousSpeech();
           } catch {
-            // keep captured transcript ready to send
+            // keep captured transcript
           }
         }
       }, 150);
@@ -452,7 +650,6 @@ export const AISheet: React.FC<AISheetProps> = ({
         const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
         mediaStreamRef.current = stream;
         chunksRef.current = [];
-
         const mimeType = pickBestAudioMimeType();
         const mr = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
         mediaRecorderRef.current = mr;
@@ -506,9 +703,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                 role: 'assistant',
                 text:
                   res.assistantReply ||
-                  (res.actions.length > 0
-                    ? 'సరే అండి! కింద వివరాలు చెక్ చేసి Confirm కొట్టండి.'
-                    : res.englishGloss),
+                  (res.actions.length > 0 ? 'సరే అండి! కింద వివరాలు చెక్ చేసి Confirm కొట్టండి.' : res.englishGloss),
                 draft: res.actions.length > 0 ? res : undefined,
                 actionStatus: res.actions.length > 0 ? 'pending' : undefined,
                 engineLabel: res.engineLabel,
@@ -552,7 +747,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         setRecording(false);
       }
     } else {
-      setErrorMsg('Speech recognition unsupported on this browser — switch to Gemini Audio in Settings or type below.');
+      setErrorMsg('Speech recognition unsupported — switch to Gemini Audio in Settings or type below.');
     }
   };
 
@@ -564,12 +759,10 @@ export const AISheet: React.FC<AISheetProps> = ({
       window.clearInterval(timerRef.current);
       timerRef.current = null;
     }
-
     if (mediaRecorderRef.current && mediaRecorderRef.current.state !== 'inactive') {
       mediaRecorderRef.current.stop();
       return;
     }
-
     if (recognitionRef.current) {
       try {
         recognitionRef.current.onend = null;
@@ -598,11 +791,9 @@ export const AISheet: React.FC<AISheetProps> = ({
     setRecSeconds(0);
   };
 
-  // ==================== PHOTO / BILL SCAN ====================
   const handlePhotoUpload = async (file: File) => {
     setErrorMsg(null);
     setBusyLabel('బిల్ / ఫోటో స్కాన్ చేస్తోంది...');
-
     let res: AIDraft;
     if (hasGeminiKey) {
       try {
@@ -626,6 +817,7 @@ export const AISheet: React.FC<AISheetProps> = ({
       }
     } else {
       res = {
+        lane: 'DIRECT_ACTION',
         source: 'camera',
         utterance: `Photo: ${file.name} (Add Gemini Key in Settings for real OCR)`,
         englishGloss: 'Demo receipt extraction',
@@ -670,12 +862,8 @@ export const AISheet: React.FC<AISheetProps> = ({
     }
   };
 
-  // ==================== INLINE ACTION CARD EDIT / CONFIRM ====================
-  const updateChatDraftAction = (
-    msgId: string,
-    actIdx: number,
-    patch: Partial<AIDraft['actions'][number]>
-  ) => {
+  // ==================== INLINE ACTION CARD & QUICK CHIPS RENDERERS ====================
+  const updateChatDraftAction = (msgId: string, actIdx: number, patch: Partial<AIProposedAction>) => {
     setMessages((prev) =>
       prev.map((m) =>
         m.id === msgId && m.draft
@@ -694,45 +882,153 @@ export const AISheet: React.FC<AISheetProps> = ({
   const confirmChatAction = (msgId: string) => {
     const msg = messages.find((m) => m.id === msgId);
     if (!msg?.draft) return;
-    const enabledCount = msg.draft.actions.filter((a) => a.enabled).length;
-    if (enabledCount === 0) {
+    if (msg.draft.actions.filter((a) => a.enabled).length === 0) {
       onShowToast('Select at least 1 item to save');
       return;
     }
     onCommit(msg.draft);
     setMessages((prev) =>
       prev.map((m) =>
-        m.id === msgId
-          ? { ...m, actionStatus: 'saved', savedSummary: msg.draft?.englishGloss || 'Saved' }
-          : m
+        m.id === msgId ? { ...m, actionStatus: 'saved', savedSummary: msg.draft?.englishGloss || 'Saved' } : m
       )
-    );
-  };
-
-  const discardChatAction = (msgId: string) => {
-    setMessages((prev) =>
-      prev.map((m) => (m.id === msgId ? { ...m, actionStatus: 'discarded' } : m))
     );
   };
 
   const confirmFastAction = () => {
     if (!fastResult) return;
-    const enabledCount = fastResult.draft.actions.filter((a) => a.enabled).length;
-    if (enabledCount === 0) {
+    if (fastResult.draft.actions.filter((a) => a.enabled).length === 0) {
       onShowToast('Select at least 1 item to save');
       return;
     }
     onCommit(fastResult.draft);
     setFastResult({ ...fastResult, status: 'saved' });
-    // Auto-reset cleanly after 1.4s so rapid consecutive entries feel effortless!
     window.setTimeout(() => {
       setFastResult((cur) => (cur?.status === 'saved' ? null : cur));
     }, 1500);
   };
 
+  const renderQuickChips = (chips: QuickChoiceChip[], msgId?: string) => (
+    <div className="mt-2.5 flex flex-wrap gap-1.5">
+      {chips.map((chip) => {
+        const isCreate = chip.kind === 'create_customer' || chip.kind === 'create_animal';
+        return (
+          <button
+            key={chip.id}
+            onClick={() => handleChipTap(chip, msgId)}
+            className="px-3 py-2 rounded-xl text-left transition-transform active:scale-95"
+            style={
+              isCreate
+                ? {
+                    background: 'var(--emerald-wash)',
+                    border: '1.5px solid rgba(31,122,82,0.35)',
+                    color: 'var(--emerald)'
+                  }
+                : {
+                    background: 'var(--gold-wash)',
+                    border: '1px solid rgba(229,163,43,0.4)',
+                    color: 'var(--ink)'
+                  }
+            }
+          >
+            <div className="text-xs font-telugu font-bold leading-snug">{chip.label}</div>
+            {chip.sublabel && <div className="text-[10px] opacity-75 mt-0.5">{chip.sublabel}</div>}
+          </button>
+        );
+      })}
+    </div>
+  );
+
+  const renderInlineCreateForm = () => {
+    if (!inlineCreate) return null;
+    const isCust = inlineCreate.kind === 'customer';
+    return (
+      <form
+        onSubmit={handleSaveInlineCreate}
+        className="ms-card p-3.5 space-y-2.5 anim-in"
+        style={{ borderColor: 'var(--emerald)', background: 'var(--porcelain)' }}
+      >
+        <div className="flex items-center justify-between">
+          <span className="text-xs font-bold text-[var(--emerald)] inline-flex items-center gap-1">
+            <Plus className="w-3.5 h-3.5" />
+            {isCust ? 'Add New Customer & Continue' : 'Add New Cattle & Continue'}
+          </span>
+          <button
+            type="button"
+            onClick={() => setInlineCreate(null)}
+            className="text-xs text-[var(--ink-faint)]"
+          >
+            <X className="w-4 h-4" />
+          </button>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <input
+            required
+            value={inlineCreate.name}
+            onChange={(e) => setInlineCreate({ ...inlineCreate, name: e.target.value })}
+            placeholder={isCust ? 'Customer Name' : 'Tag (e.g. MS-31)'}
+            className="px-3 py-2 rounded-xl text-xs font-bold outline-none"
+            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+          />
+          {isCust ? (
+            <input
+              value={inlineCreate.phone}
+              onChange={(e) => setInlineCreate({ ...inlineCreate, phone: e.target.value })}
+              placeholder="Phone (optional)"
+              className="px-3 py-2 rounded-xl text-xs outline-none"
+              style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+            />
+          ) : (
+            <select
+              value={inlineCreate.animalType}
+              onChange={(e) => setInlineCreate({ ...inlineCreate, animalType: e.target.value as AnimalType })}
+              className="px-3 py-2 rounded-xl text-xs font-semibold outline-none"
+              style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+            >
+              <option value="Buffalo">Buffalo</option>
+              <option value="Cow">Cow</option>
+              <option value="Calf">Calf</option>
+            </select>
+          )}
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <select
+            value={inlineCreate.shedId}
+            onChange={(e) => setInlineCreate({ ...inlineCreate, shedId: e.target.value as ShedId })}
+            className="px-3 py-2 rounded-xl text-xs font-semibold outline-none"
+            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+          >
+            <option value="shed1">{data.settings.sheds.shed1.name}</option>
+            <option value="shed2">{data.settings.sheds.shed2.name}</option>
+          </select>
+          {isCust && (
+            <select
+              value={inlineCreate.milkType}
+              onChange={(e) => setInlineCreate({ ...inlineCreate, milkType: e.target.value as MilkType })}
+              className="px-3 py-2 rounded-xl text-xs font-semibold outline-none"
+              style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+            >
+              <option value="buffalo">Buffalo (₹{data.settings.rates.buffalo}/L)</option>
+              <option value="cow">Cow (₹{data.settings.rates.cow}/L)</option>
+            </select>
+          )}
+        </div>
+
+        <button
+          type="submit"
+          className="w-full py-2.5 rounded-xl text-xs font-bold text-[#FFFDF9]"
+          style={{ background: 'var(--emerald)' }}
+        >
+          Save &amp; Continue Action ✓
+        </button>
+      </form>
+    );
+  };
+
   const renderInlineActionCard = (
     draft: AIDraft,
-    onEdit: (idx: number, patch: Partial<AIDraft['actions'][number]>) => void,
+    onEdit: (idx: number, patch: Partial<AIProposedAction>) => void,
     onConfirm: () => void,
     onDiscard: () => void
   ) => (
@@ -744,9 +1040,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         className="px-3 py-2 flex items-center justify-between border-b"
         style={{ borderColor: 'var(--hairline)', background: 'rgba(239,231,215,0.45)' }}
       >
-        <span className="text-[11px] font-bold text-[var(--gold-deep)]">
-          Confirm Farm Update
-        </span>
+        <span className="text-[11px] font-bold text-[var(--gold-deep)]">Confirm Farm Update</span>
         <span
           className="px-2 py-0.5 rounded-full text-[10px] font-bold"
           style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
@@ -906,7 +1200,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         }}
         onClick={(e) => e.stopPropagation()}
       >
-        {/* ==================== SLOT 1: STICKY HEADER ==================== */}
+        {/* SLOT 1: HEADER */}
         <div
           className="shrink-0 border-b"
           style={{
@@ -924,7 +1218,6 @@ export const AISheet: React.FC<AISheetProps> = ({
               MS Farms AI
             </span>
 
-            {/* Clean Segmented Mode Switcher: Fast (Decision-2) vs Telugu Chat */}
             <div
               className="p-0.5 rounded-full flex items-center"
               style={{ background: 'var(--canvas-deep)', border: '1px solid var(--hairline)' }}
@@ -972,14 +1265,12 @@ export const AISheet: React.FC<AISheetProps> = ({
                 onClick={onClose}
                 className="w-8 h-8 rounded-full flex items-center justify-center"
                 style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-                title="Close"
               >
                 <X className="w-4 h-4" />
               </button>
             </div>
           </div>
 
-          {/* Live Farm Snapshot Strip (Chat Mode) */}
           {isChatMode && (
             <div
               className="px-4 py-1.5 text-[11px] font-medium flex items-center justify-between tabular"
@@ -998,22 +1289,18 @@ export const AISheet: React.FC<AISheetProps> = ({
           )}
         </div>
 
-        {/* ==================== SLOT 2: CANVAS (ALWAYS MOUNTED) ==================== */}
+        {/* SLOT 2: CANVAS */}
         <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3">
           {errorMsg && (
-            <div
-              className="rounded-2xl p-3 text-xs font-medium"
-              style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
-            >
+            <div className="rounded-2xl p-3 text-xs font-medium" style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}>
               {errorMsg}
             </div>
           )}
 
-          {/* ---------- MODE B: PERSISTENT TELUGU CHAT ---------- */}
           {isChatMode ? (
             <>
               {messages.length === 0 ? (
-                <div className="py-6 flex flex-col items-center text-center space-y-4 anim-in">
+                <div className="py-5 flex flex-col items-center text-center space-y-4 anim-in">
                   <div
                     className="w-16 h-16 rounded-full flex items-center justify-center"
                     style={{
@@ -1027,12 +1314,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                         d="M12 3C12 3 6.5 9.8 6.5 14.3C6.5 17.4 8.96 20 12 20C15.04 20 17.5 17.4 17.5 14.3C17.5 9.8 12 3 12 3Z"
                         fill="#FFFDF9"
                       />
-                      <path
-                        d="M9.5 14.6C9.5 16 10.6 17.2 12 17.2"
-                        stroke="#E5A32B"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                      />
+                      <path d="M9.5 14.6C9.5 16 10.6 17.2 12 17.2" stroke="#E5A32B" strokeWidth="2" strokeLinecap="round" />
                     </svg>
                   </div>
                   <div className="space-y-1 max-w-xs">
@@ -1040,7 +1322,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                       నమస్కారం! నేను మీ MS Farms అసిస్టెంట్.
                     </div>
                     <div className="font-telugu text-xs text-[var(--ink-soft)]">
-                      పాలు, దాణా, బాకీలు, వ్యాక్సిన్లు — ఏదైనా తెలుగులో అడగండి లేదా చెప్పండి.
+                      యాక్షన్స్, అనాలసిస్, బాకీలు, వ్యాక్సిన్లు — ఏదైనా తెలుగులో అడగండి!
                     </div>
                   </div>
 
@@ -1050,13 +1332,9 @@ export const AISheet: React.FC<AISheetProps> = ({
                         key={i}
                         onClick={() => void handleSendText(q.label, 'text')}
                         className="ms-card p-3 text-left transition-transform active:scale-95"
-                        style={{
-                          borderLeft: q.isQuestion ? '3px solid var(--gold)' : undefined
-                        }}
+                        style={{ borderLeft: q.isQuestion ? '3px solid var(--gold)' : undefined }}
                       >
-                        <div className="font-telugu text-xs font-bold text-[var(--ink)] leading-snug">
-                          {q.label}
-                        </div>
+                        <div className="font-telugu text-xs font-bold text-[var(--ink)] leading-snug">{q.label}</div>
                         <div className="text-[10px] text-[var(--ink-faint)] mt-1">{q.sub}</div>
                       </button>
                     ))}
@@ -1083,7 +1361,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                   ) : (
                     <div key={m.id} className="flex justify-start anim-in">
                       <div
-                        className="max-w-[90%] rounded-[18px] rounded-bl-[6px] px-3.5 py-3 shadow-sm"
+                        className="max-w-[92%] rounded-[18px] rounded-bl-[6px] px-3.5 py-3 shadow-sm"
                         style={{
                           background: 'var(--porcelain)',
                           border: '1px solid var(--hairline)',
@@ -1094,7 +1372,10 @@ export const AISheet: React.FC<AISheetProps> = ({
                           {renderRichText(m.text)}
                         </div>
 
-                        {/* Inline Action Proposal Card — ONLY rendered when an action exists! */}
+                        {/* Lane 3 / Lane 4 Quick Choice & Create Chips */}
+                        {m.chips && m.chips.length > 0 && renderQuickChips(m.chips, m.id)}
+
+                        {/* Lane 1 Inline Action Card */}
                         {m.draft && m.draft.actions.length > 0 && (
                           <>
                             {m.actionStatus === 'pending' &&
@@ -1102,7 +1383,10 @@ export const AISheet: React.FC<AISheetProps> = ({
                                 m.draft,
                                 (idx, patch) => updateChatDraftAction(m.id, idx, patch),
                                 () => confirmChatAction(m.id),
-                                () => discardChatAction(m.id)
+                                () =>
+                                  setMessages((prev) =>
+                                    prev.map((x) => (x.id === m.id ? { ...x, actionStatus: 'discarded' } : x))
+                                  )
                               )}
 
                             {m.actionStatus === 'saved' && (
@@ -1135,7 +1419,6 @@ export const AISheet: React.FC<AISheetProps> = ({
                           </>
                         )}
 
-                        {/* Bubble Footer: Listen + Copy + Timing */}
                         <div className="mt-2 pt-1.5 border-t border-[var(--hairline)]/60 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-faint)]">
                           <div className="flex items-center gap-2">
                             <button
@@ -1167,6 +1450,8 @@ export const AISheet: React.FC<AISheetProps> = ({
                 )
               )}
 
+              {renderInlineCreateForm()}
+
               {busyLabel && (
                 <div className="flex justify-start anim-in">
                   <div
@@ -1181,7 +1466,7 @@ export const AISheet: React.FC<AISheetProps> = ({
               <div ref={canvasEndRef} />
             </>
           ) : (
-            /* ---------- MODE A: FAST ACTION MODE (DECISION-2 · ₹0.008) ---------- */
+            /* FAST ACTION MODE (4-LANE SMART ROUTER) */
             <div className="space-y-4 anim-in">
               {busyLabel ? (
                 <div className="ms-card p-6 flex flex-col items-center text-center space-y-3">
@@ -1195,17 +1480,19 @@ export const AISheet: React.FC<AISheetProps> = ({
                   </div>
                   <div className="text-xs font-bold text-[var(--gold-deep)]">{busyLabel}</div>
                 </div>
+              ) : inlineCreate ? (
+                renderInlineCreateForm()
               ) : fastResult ? (
                 <div className="space-y-3 anim-in">
-                  {/* Pure Question Answer in Fast Mode (ZERO broken Confirm button!) */}
                   {fastResult.draft.actions.length === 0 ? (
-                    <div
-                      className="ms-card p-4 space-y-2.5"
-                      style={{ borderLeft: '3px solid var(--gold)' }}
-                    >
-                      <div className="flex items-center justify-between">
+                    <div className="ms-card p-4 space-y-2.5" style={{ borderLeft: '3px solid var(--gold)' }}>
+                      <div className="flex items-center justify-between gap-2">
                         <span className="text-[11px] font-bold text-[var(--gold-deep)]">
-                          MS Farms Instant Answer
+                          {fastResult.draft.lane === 'ENTITY_NOT_FOUND'
+                            ? 'Not Found in List'
+                            : fastResult.draft.lane === 'AMBIGUOUS_CLARIFY'
+                              ? 'Quick Clarification'
+                              : 'MS Farms Insight'}
                         </span>
                         <span
                           className="px-2 py-0.5 rounded-full text-[10px] font-bold"
@@ -1217,21 +1504,20 @@ export const AISheet: React.FC<AISheetProps> = ({
                       <div className="text-[13px] font-telugu whitespace-pre-line leading-relaxed text-[var(--ink)]">
                         {renderRichText(fastResult.draft.assistantReply || fastResult.draft.englishGloss)}
                       </div>
+                      {fastResult.draft.chips && fastResult.draft.chips.length > 0 && renderQuickChips(fastResult.draft.chips)}
                       <div className="flex items-center justify-between pt-2 border-t border-[var(--hairline)]">
                         <button
-                          onClick={() =>
-                            speakTelugu(fastResult.draft.assistantReply || fastResult.draft.englishGloss)
-                          }
+                          onClick={() => speakTelugu(fastResult.draft.assistantReply || fastResult.draft.englishGloss)}
                           className="text-xs font-bold inline-flex items-center gap-1 text-[var(--gold-deep)]"
                         >
                           <Volume2 className="w-3.5 h-3.5" />
                           వినండి
                         </button>
                         <button
-                          onClick={() => setModeChat(true)}
-                          className="text-xs font-bold text-[var(--emerald)] underline"
+                          onClick={() => setFastResult(null)}
+                          className="text-xs font-bold text-[var(--ink-soft)] underline"
                         >
-                          Switch to చాట్ Mode →
+                          Done
                         </button>
                       </div>
                     </div>
@@ -1243,9 +1529,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                       >
                         <Check className="w-6 h-6" strokeWidth={2.6} />
                       </div>
-                      <div className="text-sm font-telugu font-bold text-[var(--emerald)]">
-                        సేవ్ అయ్యింది! · Saved
-                      </div>
+                      <div className="text-sm font-telugu font-bold text-[var(--emerald)]">సేవ్ అయ్యింది! · Saved</div>
                       <div className="text-xs text-[var(--ink-soft)]">{fastResult.draft.englishGloss}</div>
                     </div>
                   ) : (
@@ -1254,9 +1538,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                         <div className="text-xs font-telugu font-bold text-[var(--ink)]">
                           "{fastResult.draft.utterance}"
                         </div>
-                        <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">
-                          {fastResult.draft.englishGloss}
-                        </div>
+                        <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">{fastResult.draft.englishGloss}</div>
                       </div>
                       {renderInlineActionCard(
                         fastResult.draft,
@@ -1267,9 +1549,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                                   ...prev,
                                   draft: {
                                     ...prev.draft,
-                                    actions: prev.draft.actions.map((a, i) =>
-                                      i === idx ? { ...a, ...patch } : a
-                                    )
+                                    actions: prev.draft.actions.map((a, i) => (i === idx ? { ...a, ...patch } : a))
                                   }
                                 }
                               : null
@@ -1281,7 +1561,6 @@ export const AISheet: React.FC<AISheetProps> = ({
                   )}
                 </div>
               ) : (
-                /* Fast Mode Idle Centerpiece */
                 <div className="py-4 flex flex-col items-center text-center space-y-4">
                   <button
                     onClick={handleStartVoice}
@@ -1295,17 +1574,13 @@ export const AISheet: React.FC<AISheetProps> = ({
                   </button>
 
                   <div className="space-y-1">
-                    <div className="font-telugu text-sm font-bold text-[var(--ink)]">
-                      నొక్కి తెలుగులో చెప్పండి
-                    </div>
+                    <div className="font-telugu text-sm font-bold text-[var(--ink)]">నొక్కి తెలుగులో చెప్పండి</div>
                     <div
                       className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold"
                       style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
                     >
                       <Zap className="w-3 h-3 text-[var(--gold-deep)]" />
-                      {hasGeminiKey
-                        ? 'Gemini Decision-2 · 0 Output Tokens · ~₹0.008'
-                        : 'Free Local Telugu Mode · ₹0'}
+                      {hasGeminiKey ? '4-Lane Decision-2 · 0 Output Tokens · ~₹0.008' : 'Free Local Telugu Mode · ₹0'}
                     </div>
                   </div>
 
@@ -1316,9 +1591,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                         onClick={() => void handleSendText(q.label, 'text')}
                         className="ms-card p-3 text-left transition-transform active:scale-95"
                       >
-                        <div className="font-telugu text-xs font-bold text-[var(--ink)] leading-snug">
-                          {q.label}
-                        </div>
+                        <div className="font-telugu text-xs font-bold text-[var(--ink)] leading-snug">{q.label}</div>
                         <div className="text-[10px] text-[var(--ink-faint)] mt-1">{q.sub}</div>
                       </button>
                     ))}
@@ -1329,12 +1602,11 @@ export const AISheet: React.FC<AISheetProps> = ({
           )}
         </div>
 
-        {/* ==================== SLOT 3: UNIFIED WHATSAPP-GRADE COMPOSER ==================== */}
+        {/* SLOT 3: UNIFIED COMPOSER */}
         <div
           className="shrink-0 px-3 py-2.5 border-t space-y-2"
           style={{ background: 'var(--porcelain)', borderColor: 'var(--hairline)' }}
         >
-          {/* Hidden Camera Input */}
           <input
             ref={fileInputRef}
             type="file"
@@ -1349,7 +1621,6 @@ export const AISheet: React.FC<AISheetProps> = ({
           />
 
           {recording ? (
-            /* In-place Morphed Recording Bar (stays open until user taps Send!) */
             <div className="space-y-2 anim-in">
               {liveTranscript && (
                 <div
@@ -1370,9 +1641,7 @@ export const AISheet: React.FC<AISheetProps> = ({
                     <span className="w-1 rounded-full bg-[var(--gold)] animate-pulse h-5" />
                     <span className="w-1 rounded-full bg-[var(--gold)] animate-pulse h-2.5" />
                   </div>
-                  <span className="text-[11px] font-telugu text-[var(--ink-soft)] truncate">
-                    మాట్లాడుతున్నారు...
-                  </span>
+                  <span className="text-[11px] font-telugu text-[var(--ink-soft)] truncate">మాట్లాడుతున్నారు...</span>
                 </div>
 
                 <div className="flex items-center gap-1.5 shrink-0">
@@ -1380,7 +1649,6 @@ export const AISheet: React.FC<AISheetProps> = ({
                     onClick={handleCancelVoice}
                     className="w-9 h-9 rounded-full flex items-center justify-center"
                     style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
-                    title="Cancel"
                   >
                     <X className="w-4 h-4" />
                   </button>
@@ -1396,7 +1664,6 @@ export const AISheet: React.FC<AISheetProps> = ({
               </div>
             </div>
           ) : (
-            /* Idle Unified Composer: [Camera] [Telugu/English Input] [Mic or Send] */
             <form
               onSubmit={(e) => {
                 e.preventDefault();
@@ -1430,7 +1697,6 @@ export const AISheet: React.FC<AISheetProps> = ({
                   type="submit"
                   className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[#FFFDF9] transition-transform active:scale-90"
                   style={{ background: 'var(--emerald)', boxShadow: '0 4px 12px rgba(31,122,82,0.3)' }}
-                  title="Send"
                 >
                   <Send className="w-4 h-4" />
                 </button>
@@ -1443,7 +1709,6 @@ export const AISheet: React.FC<AISheetProps> = ({
                     background: 'radial-gradient(circle at 32% 28%, #F8CB6A 0%, #E5A32B 55%, #C67F10 100%)',
                     boxShadow: '0 4px 14px rgba(217,142,18,0.4)'
                   }}
-                  title="Speak in Telugu"
                 >
                   <Mic className="w-5 h-5" />
                 </button>
