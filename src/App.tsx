@@ -331,6 +331,7 @@ export default function App() {
           open={aiSheet.open}
           initialMode={aiSheet.mode}
           data={store.data}
+          activeDate={store.activeDate}
           activeSession={store.activeSession}
           shedFilter={store.shedFilter}
           onClose={() => setAiSheet((s) => ({ ...s, open: false }))}
