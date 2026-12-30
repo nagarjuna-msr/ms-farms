@@ -323,7 +323,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                       type="password"
                       value={s.geminiApiKey}
                       onChange={(e) => onUpdateSettings({ geminiApiKey: e.target.value })}
-                      placeholder="AIzaSy... (stored locally on this phone)"
+                      placeholder="AQ... or AIza... (saved privately on this phone)"
                       className="w-full mt-1 px-3 py-2 rounded-xl text-xs font-mono outline-none"
                       style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
                     />

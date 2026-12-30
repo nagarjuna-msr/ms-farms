@@ -85,7 +85,7 @@ export const AISheet: React.FC<AISheetProps> = ({
       ? 'TinyASR / Local (₹0)'
       : hasGeminiKey
         ? activeEngine === 'gemini'
-          ? 'Gemini 2.5 Audio'
+          ? 'Gemini Audio'
           : 'Auto Hybrid (Gemini)'
         : 'Local Telugu (₹0)';
 

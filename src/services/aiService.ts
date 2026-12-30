@@ -276,7 +276,7 @@ export async function callGeminiMultimodal(params: {
   if (params.text) parts.push({ text: `User input: ${params.text}` });
   if (params.inlineData) parts.push({ inline_data: { mime_type: params.inlineData.mimeType, data: params.inlineData.data } });
 
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(params.apiKey.trim())}`;
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(params.apiKey.trim())}`;
   const res = await fetch(url, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
@@ -304,8 +304,8 @@ export async function callGeminiMultimodal(params: {
   return {
     source: params.source,
     utterance: parsed.utterance || params.text || 'Scanned input',
-    englishGloss: parsed.englishGloss || 'Parsed via Gemini 2.5 Flash',
-    engineLabel: params.source === 'camera' ? 'Gemini 2.5 Vision' : 'Gemini 2.5 Audio',
+    englishGloss: parsed.englishGloss || 'Parsed via Gemini 3.5 Flash Lite',
+    engineLabel: params.source === 'camera' ? 'Gemini Vision' : 'Gemini Audio',
     confidence: '97%',
     latencyLabel: `${elapsed}s`,
     actions: Array.isArray(parsed.actions)
