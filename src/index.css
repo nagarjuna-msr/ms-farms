@@ -1,32 +1,37 @@
 @import "tailwindcss";
 
 :root {
+  /* ---- Core Warm Agrarian Palette ---- */
   --canvas: #F7F2E8;
   --canvas-deep: #EFE7D7;
   --porcelain: #FFFDF9;
   --ink: #1E2A21;
-  --ink-soft: #5A6B5C;
-  --ink-faint: #8F9C90;
+  --ink-soft: #506053;
+  --ink-faint: #7F8E81;
   --gold: #E5A32B;
-  --gold-deep: #B9780E;
+  --gold-deep: #B5730B;
   --gold-wash: #FDF0D6;
   --emerald: #1F7A52;
-  --emerald-wash: #E2F0E7;
+  --emerald-wash: #E2F1E8;
   --clay: #C0492F;
-  --clay-wash: #FBE8E3;
+  --clay-wash: #FCEAE5;
   --hairline: #E6DCC8;
   --buffalo: #4A4458;
-  --buffalo-wash: #EDEBF2;
+  --buffalo-wash: #EEEBF4;
   --cow: #C88D1D;
   --cow-wash: #FCF2DC;
-  --shed1: #1F7A52;
-  --shed1-wash: #E2F0E7;
-  --shed2: #8A5A2B;
-  --shed2-wash: #F7EBDD;
+
+  /* ---- Motion Curves ---- */
   --spring: cubic-bezier(0.22, 1, 0.36, 1);
-  --shadow-card: 0 1px 2px rgba(60, 46, 20, 0.05), 0 8px 24px -8px rgba(60, 46, 20, 0.10);
-  --shadow-lift: 0 4px 16px rgba(60, 46, 20, 0.10), 0 18px 36px -12px rgba(60, 46, 20, 0.16);
-  --shadow-orb: 0 8px 24px rgba(217, 142, 18, 0.45), 0 2px 6px rgba(185, 120, 14, 0.3);
+  --snap: cubic-bezier(0.34, 1.4, 0.64, 1);
+  --ease-exit: cubic-bezier(0.4, 0, 1, 1);
+
+  /* ---- Warm Elevation Shadows ---- */
+  --shadow-xs: 0 1px 2px rgba(30, 42, 33, 0.04);
+  --shadow-card: 0 1px 2px rgba(30, 42, 33, 0.04), 0 6px 20px -8px rgba(30, 42, 33, 0.09);
+  --shadow-hero: 0 12px 28px -12px rgba(22, 32, 26, 0.48), 0 2px 6px rgba(22, 32, 26, 0.16);
+  --shadow-sheet: 0 -10px 40px -8px rgba(20, 30, 23, 0.28);
+  --shadow-orb: 0 8px 24px rgba(217, 142, 18, 0.44), 0 2px 6px rgba(185, 120, 14, 0.28);
 }
 
 * {
@@ -45,12 +50,18 @@ html, body {
   -webkit-font-smoothing: antialiased;
   overscroll-behavior-y: contain;
   overflow-x: clip;
+  touch-action: manipulation;
+}
+
+button, a, input, select, textarea {
+  touch-action: manipulation;
 }
 
 .font-serif-display {
   font-family: "Fraunces", "New York", "Iowan Old Style", Georgia, serif;
   font-variation-settings: "SOFT" 24, "opsz" 36;
-  letter-spacing: -0.025em;
+  font-optical-sizing: auto;
+  letter-spacing: -0.02em;
 }
 
 .font-telugu {
@@ -62,18 +73,118 @@ html, body {
   font-variant-numeric: tabular-nums;
 }
 
-/* Porcelain Card with warm meniscus top highlight */
-.ms-card {
+/* ============================================================================
+   SURFACE HIERARCHY (L0 Canvas -> L1 Porcelain -> L1.5 Tint -> L2 Espresso Hero)
+   ============================================================================ */
+.ms-card, .s-card {
   background: var(--porcelain);
   border: 1px solid var(--hairline);
-  border-radius: 20px;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.92), var(--shadow-card);
+  border-radius: 16px;
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.9), var(--shadow-xs);
+}
+
+.s-hero {
+  background: linear-gradient(155deg, #243429 0%, #1E2A21 58%, #151E18 100%);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 22px;
+  box-shadow: var(--shadow-hero);
+  color: var(--porcelain);
+}
+
+.s-tint-gold {
+  background: rgba(229, 163, 43, 0.11);
+  border: 1px solid rgba(229, 163, 43, 0.28);
+  border-radius: 14px;
+}
+
+.s-tint-emerald {
+  background: rgba(31, 122, 82, 0.09);
+  border: 1px solid rgba(31, 122, 82, 0.22);
+  border-radius: 14px;
+}
+
+.s-tint-clay {
+  background: rgba(192, 73, 47, 0.09);
+  border: 1px solid rgba(192, 73, 47, 0.24);
+  border-radius: 14px;
 }
 
 .ms-well {
   background: var(--canvas-deep);
   border: 1px solid rgba(206, 192, 165, 0.65);
-  box-shadow: inset 0 1px 3px rgba(60, 46, 20, 0.08);
+  box-shadow: inset 0 1px 2px rgba(30, 42, 33, 0.06);
+}
+
+/* ============================================================================
+   TACTILE PRESS & HIT-SLOP (44px+ Mobile Ergonomics)
+   ============================================================================ */
+.press {
+  transition: scale 130ms var(--spring), background-color 140ms ease, border-color 140ms ease;
+}
+.press:active {
+  scale: 0.97;
+}
+
+.press-card {
+  transition: scale 140ms var(--spring), box-shadow 180ms ease;
+}
+.press-card:active {
+  scale: 0.988;
+}
+
+.hit-slop {
+  position: relative;
+}
+.hit-slop::after {
+  content: "";
+  position: absolute;
+  inset: -5px;
+}
+
+/* Smooth Horizontal Chip Rail */
+.chip-rail {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  overflow-x: auto;
+  overscroll-behavior-x: contain;
+  scrollbar-width: none;
+  -webkit-overflow-scrolling: touch;
+}
+.chip-rail::-webkit-scrollbar {
+  display: none;
+}
+
+/* Smooth CSS Grid Accordion (Zero height jitter!) */
+.accordion-grid {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 220ms var(--spring);
+}
+.accordion-grid[data-open="true"] {
+  grid-template-rows: 1fr;
+}
+.accordion-inner {
+  overflow: hidden;
+}
+
+/* Crisp Form Inputs (Consistent 44px touch height) */
+.ms-input {
+  width: 100%;
+  min-height: 44px;
+  padding: 10px 14px;
+  border-radius: 12px;
+  background: var(--porcelain);
+  border: 1px solid var(--hairline);
+  color: var(--ink);
+  font-size: 14px;
+  font-weight: 500;
+  outline: none;
+  transition: border-color 150ms ease, box-shadow 150ms ease;
+}
+.ms-input:focus {
+  border-color: var(--emerald);
+  box-shadow: 0 0 0 3px rgba(31, 122, 82, 0.14);
 }
 
 /* Subtle scrollbar */
@@ -82,23 +193,53 @@ html, body {
   height: 4px;
 }
 ::-webkit-scrollbar-thumb {
-  background: rgba(143, 156, 144, 0.35);
+  background: rgba(127, 142, 129, 0.35);
   border-radius: 999px;
+}
+
+/* ============================================================================
+   ANIMATIONS — CRITICAL: NEVER END WITH translateY(0) (CREATES CONTAINING BLOCK!)
+   ============================================================================ */
+@keyframes fadeUp {
+  from { opacity: 0; translate: 0 8px; }
+  to { opacity: 1; translate: none; }
+}
+
+.anim-in {
+  animation: fadeUp 260ms var(--spring) both;
+}
+
+@keyframes modalBackdropIn {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes modalSheetUp {
+  from { opacity: 1; translate: 0 32px; }
+  to { opacity: 1; translate: none; }
+}
+
+.modal-backdrop-in {
+  animation: modalBackdropIn 140ms ease-out both;
+}
+
+.modal-sheet-up {
+  animation: modalSheetUp 240ms var(--spring) both;
 }
 
 /* Center Voice Orb animations */
 @keyframes orbBreathe {
   0%, 100% { transform: scale(1); }
-  50% { transform: scale(1.038); }
+  50% { transform: scale(1.035); }
 }
 
 @keyframes milkRipple {
-  0% { transform: scale(1); opacity: 0.55; }
-  100% { transform: scale(1.66); opacity: 0; }
+  0% { transform: scale(1); opacity: 0.45; }
+  100% { transform: scale(1.58); opacity: 0; }
 }
 
 .orb-breathe {
-  animation: orbBreathe 3.2s ease-in-out infinite;
+  animation: orbBreathe 3.4s ease-in-out infinite;
 }
 
 .orb-ripple {
@@ -155,51 +296,15 @@ html, body {
   height: 1.5px;
   width: 0%;
   background: var(--clay);
-  transition: width 240ms var(--spring);
+  transition: width 220ms var(--spring);
 }
 .is-off .strike-anim::after {
   width: 100%;
 }
 .is-off {
-  opacity: 0.56;
-  background: rgba(251, 232, 227, 0.42) !important;
-  border-color: rgba(192, 73, 47, 0.26) !important;
-}
-
-/* 3D Flip Cards for Herd */
-.flip-scene {
-  perspective: 960px;
-  height: 204px;
-}
-.flip-card {
-  position: relative;
-  width: 100%;
-  height: 100%;
-  transform-style: preserve-3d;
-  transition: transform 420ms var(--spring);
-}
-.flip-card.flipped {
-  transform: rotateY(180deg);
-}
-.flip-face {
-  position: absolute;
-  inset: 0;
-  backface-visibility: hidden;
-  -webkit-backface-visibility: hidden;
-  border-radius: 20px;
-}
-.flip-back {
-  transform: rotateY(180deg);
-  background: #FAF5EB;
-  border: 1px solid #DFD2B8;
-}
-
-@keyframes fadeUp {
-  from { opacity: 0; transform: translateY(8px); }
-  to { opacity: 1; transform: translateY(0); }
-}
-.anim-in {
-  animation: fadeUp 300ms var(--spring) both;
+  opacity: 0.62;
+  background: rgba(252, 234, 229, 0.48) !important;
+  border-color: rgba(192, 73, 47, 0.25) !important;
 }
 
 .ai-chip-edit {

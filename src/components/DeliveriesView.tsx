@@ -1,14 +1,11 @@
 import React, { useMemo, useState } from 'react';
 import {
-  Check,
-  Edit3,
   FileSpreadsheet,
   MessageCircle,
   Phone,
   Plus,
   RotateCcw,
-  Search,
-  X
+  Search
 } from 'lucide-react';
 import type { Customer, FarmData, MilkType, SessionType } from '../types';
 import {
@@ -17,6 +14,8 @@ import {
   getEffectiveDelivery,
   getSessionStats
 } from '../utils/farmMath';
+import { ModalSheet } from './ModalSheet';
+import { ChipRail, type ChipItem } from './UIPrimitives';
 
 interface DeliveriesViewProps {
   data: FarmData;
@@ -28,6 +27,12 @@ interface DeliveriesViewProps {
   onAddCustomer: (c: Omit<Customer, 'id' | 'active'>) => void;
   onUpdateCustomer: (id: string, patch: Partial<Customer>) => void;
   onOpenSheetSync: () => void;
+}
+
+function getInitials(name: string): string {
+  const parts = name.trim().split(/\s+/);
+  if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+  return name.slice(0, 2).toUpperCase();
 }
 
 export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
@@ -46,7 +51,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
   const [addOpen, setAddOpen] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
 
-  // Add customer form state
+  // Add customer form
   const [name, setName] = useState('');
   const [phone, setPhone] = useState('');
   const [lane, setLane] = useState('');
@@ -54,7 +59,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
   const [morningReg, setMorningReg] = useState('1.0');
   const [eveningReg, setEveningReg] = useState('0.5');
 
-  // Edit customer drawer form state
+  // Edit customer drawer form
   const [editName, setEditName] = useState('');
   const [editPhone, setEditPhone] = useState('');
   const [editLane, setEditLane] = useState('');
@@ -73,6 +78,19 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
     () => data.customers.filter((c) => !c.active).length,
     [data.customers]
   );
+
+  const filterChips = useMemo<ChipItem<'all' | 'buffalo' | 'cow' | 'off' | 'paused'>[]>(() => {
+    const items: ChipItem<'all' | 'buffalo' | 'cow' | 'off' | 'paused'>[] = [
+      { id: 'all', label: 'All', count: stats.totalAssignedHomes },
+      { id: 'buffalo', label: 'Buffalo' },
+      { id: 'cow', label: 'Cow' },
+      { id: 'off', label: 'Off', count: stats.offCount, tone: stats.offCount > 0 ? 'danger' : 'default' }
+    ];
+    if (pausedCount > 0) {
+      items.push({ id: 'paused', label: 'Paused', count: pausedCount });
+    }
+    return items;
+  }, [stats.totalAssignedHomes, stats.offCount, pausedCount]);
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -154,36 +172,22 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
 
   return (
     <div className="space-y-3 anim-in">
-      {/* Compact Header Summary */}
-      <div
-        className="rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2"
-        style={{ background: 'var(--emerald-wash)', border: '1px solid rgba(31,122,82,0.22)' }}
-      >
-        <div className="flex items-center gap-2 min-w-0">
-          <Check className="w-4 h-4 shrink-0 text-[var(--emerald)]" strokeWidth={2.4} />
-          <span className="text-xs font-semibold truncate text-[var(--emerald)]">
-            {stats.totalAssignedHomes} homes · Tap any name to edit details
-          </span>
-        </div>
-        <span className="text-xs font-bold tabular shrink-0 text-[var(--ink)]">{stats.delivered} L</span>
-      </div>
-
-      {/* Search + Add + Sheet Sync */}
+      {/* Search + Quick Actions */}
       <div className="flex items-center gap-2">
         <div className="relative flex-1">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-faint)]" />
+          <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ink-faint)]" />
           <input
             type="text"
             value={search}
             onChange={(e) => setSearch(e.target.value)}
-            placeholder="Search name, phone, or street..."
-            className="w-full pl-9 pr-3 py-2.5 rounded-2xl text-xs font-medium outline-none"
+            placeholder="Search customers or street..."
+            className="w-full h-10 pl-10 pr-3.5 rounded-full text-[14px] outline-none"
             style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
           />
         </div>
         <button
           onClick={() => setAddOpen(true)}
-          className="h-10 px-3 rounded-2xl text-xs font-bold inline-flex items-center gap-1 shrink-0 transition-transform active:scale-95"
+          className="h-10 px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 press"
           style={{ background: 'var(--ink)', color: 'var(--porcelain)' }}
         >
           <Plus className="w-4 h-4" />
@@ -191,60 +195,44 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
         </button>
         <button
           onClick={onOpenSheetSync}
-          className="h-10 px-2.5 rounded-2xl flex items-center gap-1 text-[11px] font-bold shrink-0 transition-transform active:scale-95"
+          className="h-10 w-10 rounded-full flex items-center justify-center shrink-0 press"
           style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--emerald)' }}
           title="Sync from Google Sheets"
+          aria-label="Sync from Google Sheets"
         >
           <FileSpreadsheet className="w-4 h-4" />
-          <span>Sync</span>
         </button>
       </div>
 
-      {/* Filter Pills */}
-      <div className={`ms-well grid p-1 rounded-[14px] ${pausedCount > 0 ? 'grid-cols-5' : 'grid-cols-4'}`}>
-        {(
-          [
-            { id: 'all', label: `All (${stats.totalAssignedHomes})` },
-            { id: 'buffalo', label: 'Buffalo' },
-            { id: 'cow', label: 'Cow' },
-            { id: 'off', label: `Off (${stats.offCount})` },
-            ...(pausedCount > 0 ? [{ id: 'paused' as const, label: `Paused (${pausedCount})` }] : [])
-          ] as const
-        ).map((tab) => (
-          <button
-            key={tab.id}
-            onClick={() => setFilter(tab.id)}
-            className="py-1.5 px-1 rounded-[11px] text-[11px] font-semibold transition-all truncate"
-            style={{
-              background: filter === tab.id ? 'var(--porcelain)' : 'transparent',
-              color: filter === tab.id ? 'var(--ink)' : 'var(--ink-soft)',
-              boxShadow: filter === tab.id ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-            }}
-          >
-            {tab.label}
-          </button>
-        ))}
+      {/* Scrollable Chip Rail + Delivered Total */}
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex-1 min-w-0">
+          <ChipRail items={filterChips} activeId={filter} onChange={setFilter} />
+        </div>
+        <span className="text-[13px] font-semibold tabular text-[var(--emerald)] shrink-0 pl-1">
+          {stats.delivered} L
+        </span>
       </div>
 
-      {/* Customer List */}
-      <div className="space-y-2">
+      {/* Airy 76px Customer Cards */}
+      <div className="space-y-2.5">
         {filtered.length === 0 ? (
-          <div className="ms-card p-6 text-center space-y-2">
-            <div className="text-xs font-semibold text-[var(--ink-soft)]">No customers found.</div>
+          <div className="s-card p-6 text-center space-y-3">
+            <div className="text-[14px] font-medium text-[var(--ink-soft)]">No customers found.</div>
             <div className="flex items-center justify-center gap-2">
               <button
                 onClick={() => setAddOpen(true)}
-                className="px-4 py-2 rounded-full text-xs font-bold"
+                className="h-10 px-4 rounded-full text-[13px] font-semibold press"
                 style={{ background: 'var(--gold)', color: 'var(--ink)' }}
               >
                 + Add Customer
               </button>
               <button
                 onClick={onOpenSheetSync}
-                className="px-4 py-2 rounded-full text-xs font-bold"
+                className="h-10 px-4 rounded-full text-[13px] font-semibold press"
                 style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--emerald)' }}
               >
-                Sync from Sheet
+                Sync Sheet
               </button>
             </div>
           </div>
@@ -252,89 +240,96 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
           filtered.map((c) => {
             const eff = getEffectiveDelivery(data, activeDate, activeSession, c);
             const delta = +(eff.qty - eff.regular).toFixed(1);
+            const isBuff = c.milkType === 'buffalo';
 
             return (
               <div
                 key={c.id}
-                className={`ms-card px-3.5 py-2.5 flex items-center justify-between gap-2 transition-all ${
+                className={`s-card px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
                   eff.off || !c.active ? 'is-off' : ''
                 }`}
+                style={{ contentVisibility: 'auto', containIntrinsicSize: '0 76px' }}
               >
+                {/* Left: Avatar + Name + Clean Single Meta Line (Tap -> Customer Edit Drawer) */}
                 <button
                   type="button"
                   onClick={() => openEditDrawer(c)}
-                  className="min-w-0 flex-1 text-left group"
+                  className="flex items-center gap-3 min-w-0 flex-1 text-left press-card"
                 >
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[13px] font-bold truncate strike-anim text-[var(--ink)] group-hover:underline">
-                      {c.name}
-                    </span>
-                    <span
-                      className="px-1.5 py-0.5 rounded text-[9.5px] font-bold shrink-0"
-                      style={{
-                        background: c.milkType === 'buffalo' ? 'var(--buffalo-wash)' : 'var(--cow-wash)',
-                        color: c.milkType === 'buffalo' ? 'var(--buffalo)' : 'var(--gold-deep)'
-                      }}
-                    >
-                      {c.milkType === 'buffalo' ? 'Buff' : 'Cow'}
-                    </span>
-                    {!c.active && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[9px] font-bold shrink-0"
-                        style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
-                      >
-                        Paused
-                      </span>
-                    )}
-                    {c.active && !eff.off && eff.isChanged && (
-                      <span
-                        className="px-1.5 py-0.5 rounded-full text-[9.5px] font-bold shrink-0"
-                        style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-                      >
-                        {delta > 0 ? `+${delta}` : delta}L
-                      </span>
-                    )}
+                  <div
+                    className="w-10 h-10 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0"
+                    style={{
+                      background: isBuff ? 'var(--buffalo-wash)' : 'var(--cow-wash)',
+                      color: isBuff ? 'var(--buffalo)' : 'var(--gold-deep)'
+                    }}
+                  >
+                    {getInitials(c.name)}
                   </div>
-                  <div className="text-[11px] text-[var(--ink-soft)] truncate mt-0.5">
-                    {c.phone ? `${c.phone} · ` : ''}
-                    {c.lane}
-                  </div>
-                  <div className="text-[10px] text-[var(--ink-faint)] tabular">
-                    Regular: {c.morningRegular}M / {c.eveningRegular}E L
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[14px] font-semibold truncate strike-anim text-[var(--ink)]">
+                        {c.name}
+                      </span>
+                      {!c.active && (
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0"
+                          style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                        >
+                          Paused
+                        </span>
+                      )}
+                      {c.active && !eff.off && eff.isChanged && (
+                        <span
+                          className="px-2 py-0.5 rounded-full text-[11px] font-semibold shrink-0 tabular"
+                          style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                        >
+                          {delta > 0 ? `+${delta}` : delta}L
+                        </span>
+                      )}
+                    </div>
+                    <div className="text-[12px] text-[var(--ink-soft)] truncate mt-0.5">
+                      {isBuff ? 'Buffalo' : 'Cow'} · {c.lane} · {c.morningRegular}M/{c.eveningRegular}E
+                    </div>
                   </div>
                 </button>
 
+                {/* Right: 34px Tactile Stepper + Off Pill */}
                 {c.active ? (
                   <div className="flex items-center gap-1.5 shrink-0">
                     <div
-                      className="flex items-center rounded-full p-0.5"
-                      style={{ background: 'var(--canvas-deep)', border: '1px solid var(--hairline)' }}
+                      className="flex items-center rounded-[12px] p-1 gap-0.5"
+                      style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
                     >
                       <button
+                        type="button"
                         onClick={() => onAdjustQty(c.id, -0.5)}
-                        className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm active:scale-90 transition-transform"
+                        className="hit-slop w-[32px] h-[32px] rounded-full flex items-center justify-center font-bold text-[15px] press"
                         style={{ background: 'var(--porcelain)', color: 'var(--ink)' }}
+                        aria-label="Decrease quantity"
                       >
                         −
                       </button>
                       <span
-                        className="w-10 text-center text-xs font-bold tabular"
+                        className="min-w-[42px] text-center font-serif-display text-[15px] font-semibold tabular"
                         style={{ color: eff.off ? 'var(--clay)' : 'var(--ink)' }}
                       >
-                        {eff.off ? 'OFF' : `${eff.qty.toFixed(1)}L`}
+                        {eff.off ? 'OFF' : `${eff.qty.toFixed(1)}`}
                       </span>
                       <button
+                        type="button"
                         onClick={() => onAdjustQty(c.id, 0.5)}
-                        className="w-7 h-7 rounded-full flex items-center justify-center font-bold text-sm active:scale-90 transition-transform"
+                        className="hit-slop w-[32px] h-[32px] rounded-full flex items-center justify-center font-bold text-[15px] press"
                         style={{ background: 'var(--porcelain)', color: 'var(--ink)' }}
+                        aria-label="Increase quantity"
                       >
                         +
                       </button>
                     </div>
 
                     <button
+                      type="button"
                       onClick={() => onToggleOff(c.id)}
-                      className="px-2.5 h-8 rounded-full text-[11px] font-bold transition-all active:scale-90"
+                      className="h-9 px-2.5 rounded-[12px] text-[12px] font-semibold press"
                       style={{
                         background: eff.off ? 'var(--emerald)' : 'var(--clay-wash)',
                         color: eff.off ? '#FFFDF9' : 'var(--clay)'
@@ -345,8 +340,9 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                   </div>
                 ) : (
                   <button
+                    type="button"
                     onClick={() => openEditDrawer(c)}
-                    className="px-3 h-8 rounded-full text-[11px] font-bold shrink-0"
+                    className="h-9 px-3.5 rounded-full text-[13px] font-semibold shrink-0 press"
                     style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
                   >
                     Resume
@@ -358,355 +354,357 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
         )}
       </div>
 
-      {/* Customer Edit Drawer */}
-      {editingCustomer && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          style={{ background: 'rgba(30,42,33,0.48)', backdropFilter: 'blur(4px)' }}
-          onClick={() => setEditingCustomerId(null)}
-        >
-          <div
-            className="w-full max-w-md max-h-[90vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] overflow-hidden"
-            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-            onClick={(e) => e.stopPropagation()}
+      {/* PORTAL MODAL 1: CUSTOMER EDIT DRAWER */}
+      <ModalSheet
+        open={Boolean(editingCustomer)}
+        onClose={() => setEditingCustomerId(null)}
+        title={editingCustomer?.name || 'Edit Customer'}
+        subtitle={editingCustomer ? `${editingCustomer.lane} · ${editingCustomer.phone || 'No phone'}` : ''}
+        headerRight={
+          editingCustomer?.phone ? (
+            <a
+              href={buildWhatsAppUrl(
+                editingCustomer.phone,
+                `Hello ${editingCustomer.name} — ${data.settings.farmName || 'MS Farms'} Milk Service.`
+              )}
+              target="_blank"
+              rel="noreferrer"
+              className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 text-[#FFFDF9] press"
+              style={{ background: 'var(--emerald)' }}
+            >
+              <MessageCircle className="w-3.5 h-3.5" />
+              WhatsApp
+            </a>
+          ) : null
+        }
+        footer={
+          <button
+            type="submit"
+            form="edit-customer-form"
+            className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] press"
+            style={{ background: 'var(--emerald)' }}
           >
-            <div className="px-5 pt-5 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <span
-                  className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
-                  style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-                >
-                  <Edit3 className="w-4 h-4" />
-                </span>
-                <div className="min-w-0">
-                  <h3 className="font-serif-display text-base font-bold truncate text-[var(--ink)]">
-                    {editingCustomer.name}
-                  </h3>
-                  <div className="text-[11px] text-[var(--ink-soft)] truncate">{editingCustomer.lane}</div>
+            Save Customer Changes
+          </button>
+        }
+      >
+        {editingCustomer && (
+          <div className="space-y-5">
+            {/* Quick Today Session Override */}
+            {editingCustomer.active && (() => {
+              const eff = getEffectiveDelivery(data, activeDate, activeSession, editingCustomer);
+              return (
+                <div className="s-card p-3.5 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+                      {formatDateShort(activeDate)} · {activeSession === 'morning' ? 'Morning' : 'Evening'}
+                    </span>
+                    <span className="text-[14px] font-semibold tabular text-[var(--ink)]">
+                      {eff.off ? 'OFF' : `${eff.qty.toFixed(1)} L`}
+                      <span className="text-[12px] font-normal text-[var(--ink-soft)]"> (Reg {eff.regular}L)</span>
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => onAdjustQty(editingCustomer.id, -0.5)}
+                      className="h-9 rounded-[10px] text-[12px] font-semibold press"
+                      style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                    >
+                      −0.5
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAdjustQty(editingCustomer.id, 0.5)}
+                      className="h-9 rounded-[10px] text-[12px] font-semibold press"
+                      style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                    >
+                      +0.5
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onAdjustQty(editingCustomer.id, 1.0)}
+                      className="h-9 rounded-[10px] text-[12px] font-semibold press"
+                      style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                    >
+                      +1.0
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onToggleOff(editingCustomer.id)}
+                      className="h-9 rounded-[10px] text-[12px] font-semibold press"
+                      style={{
+                        background: eff.off ? 'var(--clay)' : 'var(--clay-wash)',
+                        color: eff.off ? '#FFFDF9' : 'var(--clay)'
+                      }}
+                    >
+                      {eff.off ? 'On' : 'Off'}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={!eff.isChanged}
+                      onClick={() => onRestoreRegular(editingCustomer.id)}
+                      className="h-9 rounded-[10px] text-[12px] font-semibold inline-flex items-center justify-center gap-1 disabled:opacity-40 press"
+                      style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              );
+            })()}
+
+            {/* Permanent Profile Form */}
+            <form id="edit-customer-form" onSubmit={handleSaveEdit} className="space-y-3.5">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+                Permanent Customer Details
+              </div>
+
+              <div>
+                <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                  Customer Name
+                </label>
+                <input
+                  required
+                  value={editName}
+                  onChange={(e) => setEditName(e.target.value)}
+                  className="ms-input"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-2.5">
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] flex items-center gap-1 mb-1">
+                    <Phone className="w-3.5 h-3.5 text-[var(--emerald)]" />
+                    WhatsApp Number
+                  </label>
+                  <input
+                    type="tel"
+                    inputMode="tel"
+                    value={editPhone}
+                    onChange={(e) => setEditPhone(e.target.value)}
+                    placeholder="10-digit mobile"
+                    className="ms-input tabular"
+                  />
+                </div>
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                    Street / Area
+                  </label>
+                  <input
+                    value={editLane}
+                    onChange={(e) => setEditLane(e.target.value)}
+                    placeholder="Street name"
+                    className="ms-input"
+                  />
                 </div>
               </div>
-              <div className="flex items-center gap-1.5 shrink-0">
-                {editingCustomer.phone && (
-                  <a
-                    href={buildWhatsAppUrl(
-                      editingCustomer.phone,
-                      `Hello ${editingCustomer.name} — ${data.settings.farmName || 'MS Farms'} Milk Service.`
-                    )}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="h-8 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 text-[#FFFDF9]"
-                    style={{ background: '#1F7A52' }}
-                  >
-                    <MessageCircle className="w-3.5 h-3.5" />
-                    WhatsApp
-                  </a>
-                )}
-                <button
-                  onClick={() => setEditingCustomerId(null)}
-                  className="w-8 h-8 rounded-full flex items-center justify-center"
-                  style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-                >
-                  <X className="w-4 h-4" />
-                </button>
-              </div>
-            </div>
 
-            <div className="p-4 overflow-y-auto space-y-4">
-              {editingCustomer.active && (() => {
-                const eff = getEffectiveDelivery(data, activeDate, activeSession, editingCustomer);
-                return (
-                  <div
-                    className="rounded-2xl p-3 space-y-2"
-                    style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                  >
-                    <div className="flex items-center justify-between">
-                      <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-soft)]">
-                        {formatDateShort(activeDate)} · {activeSession === 'morning' ? 'Morning' : 'Evening'} Only
-                      </div>
-                      <span className="text-xs font-bold tabular text-[var(--ink)]">
-                        {eff.off ? 'OFF' : `${eff.qty.toFixed(1)} L`}
-                        <span className="font-normal text-[var(--ink-faint)]"> (Reg {eff.regular}L)</span>
-                      </span>
-                    </div>
-                    <div className="grid grid-cols-5 gap-1.5">
+              {/* Clean Segmented Milk Type */}
+              <div>
+                <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1.5">
+                  Milk Type
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  {(['buffalo', 'cow'] as MilkType[]).map((mt) => {
+                    const on = editMilkType === mt;
+                    return (
                       <button
                         type="button"
-                        onClick={() => onAdjustQty(editingCustomer.id, -0.5)}
-                        className="py-1.5 rounded-xl text-[11px] font-bold"
-                        style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
-                      >
-                        −0.5L
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onAdjustQty(editingCustomer.id, 0.5)}
-                        className="py-1.5 rounded-xl text-[11px] font-bold"
-                        style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-                      >
-                        +0.5L
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onAdjustQty(editingCustomer.id, 1.0)}
-                        className="py-1.5 rounded-xl text-[11px] font-bold"
-                        style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-                      >
-                        +1.0L
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onToggleOff(editingCustomer.id)}
-                        className="py-1.5 rounded-xl text-[11px] font-bold"
+                        key={mt}
+                        onClick={() => setEditMilkType(mt)}
+                        className="h-11 rounded-[12px] text-[14px] font-semibold press"
                         style={{
-                          background: eff.off ? 'var(--clay)' : 'var(--clay-wash)',
-                          color: eff.off ? '#FFFDF9' : 'var(--clay)'
+                          background: on ? 'var(--ink)' : 'var(--porcelain)',
+                          color: on ? 'var(--porcelain)' : 'var(--ink-soft)',
+                          border: on ? '1px solid var(--ink)' : '1px solid var(--hairline)'
                         }}
                       >
-                        {eff.off ? 'On' : 'Off'}
+                        {mt === 'buffalo'
+                          ? `Buffalo · ₹${data.settings.rates.buffalo}`
+                          : `Cow · ₹${data.settings.rates.cow}`}
                       </button>
-                      <button
-                        type="button"
-                        disabled={!eff.isChanged}
-                        onClick={() => onRestoreRegular(editingCustomer.id)}
-                        className="py-1.5 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-0.5 disabled:opacity-40"
-                        style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-                      >
-                        <RotateCcw className="w-3 h-3" />
-                        Reg
-                      </button>
-                    </div>
-                  </div>
-                );
-              })()}
-
-              <form onSubmit={handleSaveEdit} className="space-y-3">
-                <div className="text-[10.5px] font-bold uppercase tracking-wider text-[var(--ink-soft)]">
-                  Permanent Details &amp; Everyday Milk Quantity
+                    );
+                  })}
                 </div>
+              </div>
 
-                <div>
-                  <label className="text-[11px] font-semibold text-[var(--ink-soft)] block mb-1">
-                    Customer Name
-                  </label>
+              {/* Regular Quantities */}
+              <div className="grid grid-cols-3 gap-2.5">
+                <label className="s-card p-3 block">
+                  <div className="text-[11px] font-semibold text-[var(--ink-faint)]">Morning (L)</div>
                   <input
-                    required
-                    value={editName}
-                    onChange={(e) => setEditName(e.target.value)}
-                    className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold outline-none"
-                    style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={editMorningReg}
+                    onChange={(e) => setEditMorningReg(e.target.value)}
+                    className="w-full font-serif-display text-[20px] font-semibold bg-transparent outline-none tabular mt-1"
                   />
-                </div>
+                </label>
+                <label className="s-card p-3 block">
+                  <div className="text-[11px] font-semibold text-[var(--ink-faint)]">Evening (L)</div>
+                  <input
+                    type="number"
+                    inputMode="decimal"
+                    step="0.5"
+                    min="0"
+                    value={editEveningReg}
+                    onChange={(e) => setEditEveningReg(e.target.value)}
+                    className="w-full font-serif-display text-[20px] font-semibold bg-transparent outline-none tabular mt-1"
+                  />
+                </label>
+                <label className="s-card p-3 block">
+                  <div className="text-[11px] font-semibold text-[var(--ink-faint)]">Rate ₹/L</div>
+                  <input
+                    type="number"
+                    inputMode="numeric"
+                    min="0"
+                    placeholder={String(
+                      editMilkType === 'buffalo' ? data.settings.rates.buffalo : data.settings.rates.cow
+                    )}
+                    value={editCustomRate}
+                    onChange={(e) => setEditCustomRate(e.target.value)}
+                    className="w-full font-serif-display text-[20px] font-semibold bg-transparent outline-none tabular mt-1"
+                  />
+                </label>
+              </div>
 
-                <div className="grid grid-cols-2 gap-2">
-                  <div>
-                    <label className="text-[11px] font-semibold text-[var(--ink-soft)] flex items-center gap-1 mb-1">
-                      <Phone className="w-3 h-3 text-[var(--emerald)]" />
-                      WhatsApp Number
-                    </label>
-                    <input
-                      type="tel"
-                      value={editPhone}
-                      onChange={(e) => setEditPhone(e.target.value)}
-                      placeholder="10-digit WhatsApp"
-                      className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-semibold tabular outline-none"
-                      style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[11px] font-semibold text-[var(--ink-soft)] block mb-1">
-                      Street / Lane
-                    </label>
-                    <input
-                      value={editLane}
-                      onChange={(e) => setEditLane(e.target.value)}
-                      placeholder="Area / Street"
-                      className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-medium outline-none"
-                      style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                    />
-                  </div>
-                </div>
-
+              {/* Active / Pause Subscription Row */}
+              <div className="s-card px-4 py-3 flex items-center justify-between gap-3">
                 <div>
-                  <label className="text-[11px] font-semibold text-[var(--ink-soft)] block mb-1">Milk Type</label>
-                  <select
-                    value={editMilkType}
-                    onChange={(e) => setEditMilkType(e.target.value as MilkType)}
-                    className="w-full px-3 py-2.5 rounded-2xl text-xs font-semibold outline-none"
-                    style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                  >
-                    <option value="buffalo">Buffalo Milk (₹{data.settings.rates.buffalo}/L)</option>
-                    <option value="cow">Cow Milk (₹{data.settings.rates.cow}/L)</option>
-                  </select>
-                </div>
-
-                <div className="grid grid-cols-3 gap-2">
-                  <label className="ms-card p-2.5">
-                    <div className="text-[10px] font-semibold text-[var(--ink-soft)]">Morning (L)</div>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      value={editMorningReg}
-                      onChange={(e) => setEditMorningReg(e.target.value)}
-                      className="w-full font-serif-display text-lg font-bold bg-transparent outline-none tabular"
-                    />
-                  </label>
-                  <label className="ms-card p-2.5">
-                    <div className="text-[10px] font-semibold text-[var(--ink-soft)]">Evening (L)</div>
-                    <input
-                      type="number"
-                      step="0.5"
-                      min="0"
-                      value={editEveningReg}
-                      onChange={(e) => setEditEveningReg(e.target.value)}
-                      className="w-full font-serif-display text-lg font-bold bg-transparent outline-none tabular"
-                    />
-                  </label>
-                  <label className="ms-card p-2.5">
-                    <div className="text-[10px] font-semibold text-[var(--ink-soft)]">Custom ₹/L</div>
-                    <input
-                      type="number"
-                      min="0"
-                      placeholder={String(
-                        editMilkType === 'buffalo' ? data.settings.rates.buffalo : data.settings.rates.cow
-                      )}
-                      value={editCustomRate}
-                      onChange={(e) => setEditCustomRate(e.target.value)}
-                      className="w-full font-serif-display text-lg font-bold bg-transparent outline-none tabular"
-                    />
-                  </label>
-                </div>
-
-                <div
-                  className="rounded-2xl px-3.5 py-2.5 flex items-center justify-between"
-                  style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                >
-                  <div>
-                    <div className="text-xs font-bold text-[var(--ink)]">Active Subscription</div>
-                    <div className="text-[10px] text-[var(--ink-soft)]">Pause if customer stopped temporarily</div>
+                  <div className="text-[14px] font-semibold text-[var(--ink)]">Subscription Status</div>
+                  <div className="text-[12px] text-[var(--ink-soft)]">
+                    Pause if customer stopped milk temporarily
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => setEditActive((v) => !v)}
-                    className="px-3 py-1 rounded-full text-[11px] font-bold"
-                    style={{
-                      background: editActive ? 'var(--emerald-wash)' : 'var(--clay-wash)',
-                      color: editActive ? 'var(--emerald)' : 'var(--clay)'
-                    }}
-                  >
-                    {editActive ? 'Active' : 'Paused'}
-                  </button>
                 </div>
-
                 <button
-                  type="submit"
-                  className="w-full py-3 rounded-2xl text-xs font-bold text-[#FFFDF9]"
-                  style={{ background: 'var(--emerald)' }}
+                  type="button"
+                  onClick={() => setEditActive((v) => !v)}
+                  className="h-9 px-3.5 rounded-full text-[13px] font-semibold shrink-0 press"
+                  style={{
+                    background: editActive ? 'var(--emerald-wash)' : 'var(--clay-wash)',
+                    color: editActive ? 'var(--emerald)' : 'var(--clay)'
+                  }}
                 >
-                  Save Customer Changes
+                  {editActive ? 'Active' : 'Paused'}
                 </button>
-              </form>
-            </div>
-          </div>
-        </div>
-      )}
-
-      {/* Add Customer Modal */}
-      {addOpen && (
-        <div
-          className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-          style={{ background: 'rgba(30,42,33,0.45)', backdropFilter: 'blur(4px)' }}
-          onClick={() => setAddOpen(false)}
-        >
-          <div
-            className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] p-5 space-y-3.5"
-            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div className="flex items-center justify-between">
-              <h3 className="font-serif-display text-lg font-bold">Add New Customer</h3>
-              <button
-                onClick={() => setAddOpen(false)}
-                className="w-8 h-8 rounded-full flex items-center justify-center"
-                style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <form onSubmit={handleSaveCustomer} className="space-y-3">
-              <input
-                required
-                value={name}
-                onChange={(e) => setName(e.target.value)}
-                placeholder="Customer Name (e.g. Ramesh Goud)"
-                className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-medium outline-none"
-                style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-              />
-              <div className="grid grid-cols-2 gap-2">
-                <input
-                  type="tel"
-                  value={phone}
-                  onChange={(e) => setPhone(e.target.value)}
-                  placeholder="WhatsApp Phone (10 digits)"
-                  className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-medium outline-none"
-                  style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                />
-                <input
-                  value={lane}
-                  onChange={(e) => setLane(e.target.value)}
-                  placeholder="Street / Lane"
-                  className="w-full px-3.5 py-2.5 rounded-2xl text-xs font-medium outline-none"
-                  style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-                />
               </div>
-
-              <select
-                value={milkType}
-                onChange={(e) => setMilkType(e.target.value as MilkType)}
-                className="w-full px-3 py-2.5 rounded-2xl text-xs font-semibold outline-none"
-                style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-              >
-                <option value="buffalo">Buffalo Milk (₹{data.settings.rates.buffalo}/L)</option>
-                <option value="cow">Cow Milk (₹{data.settings.rates.cow}/L)</option>
-              </select>
-
-              <div className="grid grid-cols-2 gap-2">
-                <label className="ms-card p-2.5">
-                  <div className="text-[11px] font-semibold text-[var(--ink-soft)]">Morning Reg (L)</div>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={morningReg}
-                    onChange={(e) => setMorningReg(e.target.value)}
-                    className="w-full font-serif-display text-lg font-bold bg-transparent outline-none tabular"
-                  />
-                </label>
-                <label className="ms-card p-2.5">
-                  <div className="text-[11px] font-semibold text-[var(--ink-soft)]">Evening Reg (L)</div>
-                  <input
-                    type="number"
-                    step="0.5"
-                    min="0"
-                    value={eveningReg}
-                    onChange={(e) => setEveningReg(e.target.value)}
-                    className="w-full font-serif-display text-lg font-bold bg-transparent outline-none tabular"
-                  />
-                </label>
-              </div>
-
-              <button
-                type="submit"
-                className="w-full py-3 rounded-2xl text-xs font-bold text-[#FFFDF9]"
-                style={{ background: 'var(--emerald)' }}
-              >
-                Save Customer
-              </button>
             </form>
           </div>
-        </div>
-      )}
+        )}
+      </ModalSheet>
+
+      {/* PORTAL MODAL 2: ADD CUSTOMER */}
+      <ModalSheet
+        open={addOpen}
+        onClose={() => setAddOpen(false)}
+        title="Add New Customer"
+        subtitle="Sets default Morning & Evening regular milk quantity"
+        footer={
+          <button
+            type="submit"
+            form="add-customer-form"
+            className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] press"
+            style={{ background: 'var(--emerald)' }}
+          >
+            Save Customer
+          </button>
+        }
+      >
+        <form id="add-customer-form" onSubmit={handleSaveCustomer} className="space-y-3.5">
+          <div>
+            <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+              Customer Name *
+            </label>
+            <input
+              required
+              value={name}
+              onChange={(e) => setName(e.target.value)}
+              placeholder="e.g. Ramesh Goud"
+              className="ms-input"
+            />
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <div>
+              <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                WhatsApp Number
+              </label>
+              <input
+                type="tel"
+                inputMode="tel"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                placeholder="10-digit mobile"
+                className="ms-input tabular"
+              />
+            </div>
+            <div>
+              <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                Street / Area
+              </label>
+              <input
+                value={lane}
+                onChange={(e) => setLane(e.target.value)}
+                placeholder="Gandhi Nagar"
+                className="ms-input"
+              />
+            </div>
+          </div>
+
+          <div className="grid grid-cols-2 gap-2">
+            {(['buffalo', 'cow'] as MilkType[]).map((mt) => {
+              const on = milkType === mt;
+              return (
+                <button
+                  type="button"
+                  key={mt}
+                  onClick={() => setMilkType(mt)}
+                  className="h-11 rounded-[12px] text-[14px] font-semibold press"
+                  style={{
+                    background: on ? 'var(--ink)' : 'var(--porcelain)',
+                    color: on ? 'var(--porcelain)' : 'var(--ink-soft)',
+                    border: on ? '1px solid var(--ink)' : '1px solid var(--hairline)'
+                  }}
+                >
+                  {mt === 'buffalo'
+                    ? `Buffalo · ₹${data.settings.rates.buffalo}`
+                    : `Cow · ₹${data.settings.rates.cow}`}
+                </button>
+              );
+            })}
+          </div>
+
+          <div className="grid grid-cols-2 gap-2.5">
+            <label className="s-card p-3 block">
+              <div className="text-[11px] font-semibold text-[var(--ink-faint)]">Morning Reg (L)</div>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min="0"
+                value={morningReg}
+                onChange={(e) => setMorningReg(e.target.value)}
+                className="w-full font-serif-display text-[22px] font-semibold bg-transparent outline-none tabular mt-1"
+              />
+            </label>
+            <label className="s-card p-3 block">
+              <div className="text-[11px] font-semibold text-[var(--ink-faint)]">Evening Reg (L)</div>
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min="0"
+                value={eveningReg}
+                onChange={(e) => setEveningReg(e.target.value)}
+                className="w-full font-serif-display text-[22px] font-semibold bg-transparent outline-none tabular mt-1"
+              />
+            </label>
+          </div>
+        </form>
+      </ModalSheet>
     </div>
   );
 };

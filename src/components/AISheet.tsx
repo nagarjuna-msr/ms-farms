@@ -1,4 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
+import { useBodyScrollLock } from './ModalSheet';
 import {
   Camera,
   Check,
@@ -267,7 +269,21 @@ export const AISheet: React.FC<AISheetProps> = ({
     };
   }, [open, initialMode]);
 
-  if (!open) return null;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  useBodyScrollLock(open);
+
+  useEffect(() => {
+    if (!open) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseRef.current();
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [open]);
+
+  if (!open || typeof document === 'undefined') return null;
 
   const setModeChat = (chatOn: boolean) => {
     onUpdateSettings({ toggles: { ...data.settings.toggles, aiReplyEnabled: chatOn } });
@@ -1188,18 +1204,24 @@ export const AISheet: React.FC<AISheetProps> = ({
     </div>
   );
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
-      style={{ background: 'rgba(30,42,33,0.48)', backdropFilter: 'blur(4px)' }}
+      className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center p-0 sm:p-4 modal-backdrop-in"
+      style={{
+        background: 'rgba(20, 30, 23, 0.52)',
+        backdropFilter: 'blur(4px)',
+        WebkitBackdropFilter: 'blur(4px)'
+      }}
       onClick={onClose}
+      role="dialog"
+      aria-modal="true"
     >
       <div
-        className="w-full max-w-md h-[90dvh] sm:h-[85vh] rounded-t-[28px] sm:rounded-[28px] flex flex-col overflow-hidden"
+        className="w-full max-w-[460px] h-[90dvh] sm:h-[85vh] rounded-t-[24px] sm:rounded-[24px] flex flex-col overflow-hidden modal-sheet-up"
         style={{
           background: 'var(--canvas)',
-          border: '1px solid var(--hairline)',
-          boxShadow: '0 -16px 40px rgba(30,42,33,0.24)'
+          border: '1px solid rgba(230, 220, 200, 0.95)',
+          boxShadow: 'var(--shadow-sheet)'
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -1293,7 +1315,7 @@ export const AISheet: React.FC<AISheetProps> = ({
         </div>
 
         {/* SLOT 2: CANVAS */}
-        <div className="flex-1 overflow-y-auto px-3.5 py-4 space-y-3">
+        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-4 py-4 space-y-3">
           {errorMsg && (
             <div className="rounded-2xl p-3 text-xs font-medium" style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}>
               {errorMsg}
@@ -1607,7 +1629,7 @@ export const AISheet: React.FC<AISheetProps> = ({
 
         {/* SLOT 3: UNIFIED COMPOSER */}
         <div
-          className="shrink-0 px-3 py-2.5 border-t space-y-2"
+          className="shrink-0 px-3.5 pt-2.5 pb-[max(12px,env(safe-area-inset-bottom))] border-t space-y-2"
           style={{ background: 'var(--porcelain)', borderColor: 'var(--hairline)' }}
         >
           <input
@@ -1720,6 +1742,7 @@ export const AISheet: React.FC<AISheetProps> = ({
           )}
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   );
 };

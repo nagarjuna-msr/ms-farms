@@ -9,11 +9,12 @@ import {
   Mic,
   RotateCcw,
   Trash2,
-  Upload,
-  X
+  Upload
 } from 'lucide-react';
 import type { FarmData, FarmSettings, VoiceEngine } from '../types';
 import { getShedName } from '../utils/farmMath';
+import { ModalSheet } from './ModalSheet';
+import { UnderlineTabs } from './UIPrimitives';
 
 interface SettingsAuditSheetProps {
   open: boolean;
@@ -94,61 +95,23 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center"
-      style={{ background: 'rgba(30,42,33,0.48)', backdropFilter: 'blur(4px)' }}
-      onClick={onClose}
+    <ModalSheet
+      open={open}
+      onClose={onClose}
+      title={tab === 'settings' ? 'Farm, AI & Cloud Settings' : 'Activity History & Undo'}
+      subtitle={tab === 'settings' ? 'Configure rates, UPI ID, Voice AI & backup' : `${data.audit.length} logged actions`}
+      bodyClassName="px-5 py-3 space-y-4"
     >
-      <div
-        className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] max-h-[92vh] flex flex-col overflow-hidden"
-        style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex justify-center pt-2.5 pb-1">
-          <div className="w-10 h-1 rounded-full bg-[var(--hairline)]" />
-        </div>
+      <UnderlineTabs
+        items={[
+          { id: 'settings', label: 'Settings' },
+          { id: 'audit', label: 'Activity Log', count: data.audit.length }
+        ]}
+        activeId={tab}
+        onChange={setTab}
+      />
 
-        <div className="px-4 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
-          <div className="font-serif-display text-[18px] font-bold">
-            {tab === 'settings' ? 'Farm, AI & Cloud Settings' : 'Activity History & Undo'}
-          </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center"
-            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        <div className="px-4 pt-3">
-          <div className="ms-well grid grid-cols-2 p-1 rounded-[14px]">
-            <button
-              onClick={() => setTab('settings')}
-              className="py-1.5 rounded-[11px] text-xs font-semibold transition-all"
-              style={{
-                background: tab === 'settings' ? 'var(--porcelain)' : 'transparent',
-                color: tab === 'settings' ? 'var(--ink)' : 'var(--ink-soft)',
-                boxShadow: tab === 'settings' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-              }}
-            >
-              AI &amp; Farm Settings
-            </button>
-            <button
-              onClick={() => setTab('audit')}
-              className="py-1.5 rounded-[11px] text-xs font-semibold transition-all"
-              style={{
-                background: tab === 'audit' ? 'var(--porcelain)' : 'transparent',
-                color: tab === 'audit' ? 'var(--ink)' : 'var(--ink-soft)',
-                boxShadow: tab === 'audit' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-              }}
-            >
-              Audit History ({data.audit.length})
-            </button>
-          </div>
-        </div>
-
-        <div className="p-4 overflow-y-auto flex-1 space-y-3.5">
+      <div className="space-y-3.5 pt-1">
           {tab === 'audit' ? (
             <>
               <div className="text-xs text-[var(--ink-soft)] px-1">
@@ -497,8 +460,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
               </div>
             </>
           )}
-        </div>
       </div>
-    </div>
+    </ModalSheet>
   );
 };

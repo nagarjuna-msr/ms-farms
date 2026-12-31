@@ -6,8 +6,7 @@ import {
   ChevronDown,
   ChevronRight,
   Mic,
-  Plus,
-  Wallet
+  Plus
 } from 'lucide-react';
 import type { FarmData, SessionType } from '../types';
 import {
@@ -24,10 +23,7 @@ interface TodayViewProps {
   activeDate: string;
   setActiveDate: (d: string) => void;
   activeSession: SessionType;
-  onNavigateTab: (
-    tab: 'deliveries' | 'herd' | 'money',
-    subTab?: string
-  ) => void;
+  onNavigateTab: (tab: 'deliveries' | 'herd' | 'money', subTab?: string) => void;
   onOpenAI: (mode: 'voice' | 'text' | 'camera') => void;
   onOpenYieldLog: () => void;
   onRestoreCustomer: (customerId: string) => void;
@@ -60,14 +56,16 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const urgentBatches = getGroupedReminderBatches(data, 'all').filter(
     (b) => b.status === 'overdue' || b.status === 'due'
   );
-  const overdueBatches = urgentBatches.filter((b) => b.status === 'overdue');
+  const overdueCount = urgentBatches
+    .filter((b) => b.status === 'overdue')
+    .reduce((s, b) => s + b.items.length, 0);
   const savedCount = (data.savedSheets || []).length;
 
   const sessTitle = activeSession === 'morning' ? 'Morning' : 'Evening';
   const nextSessLabel = activeSession === 'morning' ? 'Evening Session' : 'Tomorrow Morning';
 
-  const pctDelivered = yld.total > 0 ? Math.min(1, stats.delivered / yld.total) : 0;
-  const R = 54;
+  const pctNum = yld.total > 0 ? Math.min(100, Math.round((stats.delivered / yld.total) * 100)) : 0;
+  const R = 44;
   const C = 2 * Math.PI * R;
 
   const onPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -97,23 +95,18 @@ export const TodayView: React.FC<TodayViewProps> = ({
   };
 
   return (
-    <div className="space-y-3 anim-in">
-      {/* Compact 1-Glance Milk Hero Card (Left Ring + Right Buffalo/Cow Split) */}
-      <section className="ms-card p-4 space-y-3">
+    <div className="space-y-4 anim-in">
+      {/* L2 DARK FOREST-ESPRESSO HERO CARD (One Hero Per Screen) */}
+      <section className="s-hero p-5 space-y-4">
+        {/* Top Row: Session Date + Log Yield Pill */}
         <div className="flex items-center justify-between gap-2">
           <div>
-            <span
-              className="inline-flex items-center px-2.5 py-0.5 rounded-full text-[10px] font-bold"
-              style={{
-                background: activeSession === 'morning' ? 'var(--gold-wash)' : 'var(--buffalo-wash)',
-                color: activeSession === 'morning' ? 'var(--gold-deep)' : 'var(--buffalo)'
-              }}
-            >
-              {sessTitle} Session
-            </span>
-            <label className="flex items-center gap-1.5 text-sm font-bold text-[var(--ink)] cursor-pointer mt-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#FFFDF9]/60">
+              {sessTitle} Ledger
+            </div>
+            <label className="inline-flex items-center gap-1.5 text-[14px] font-semibold text-[#FFFDF9] cursor-pointer mt-0.5">
               <span>{formatDateShort(activeDate)}</span>
-              <Calendar className="w-3.5 h-3.5 text-[var(--ink-faint)]" />
+              <Calendar className="w-3.5 h-3.5 text-[#E5A32B]" />
               <input
                 type="date"
                 value={activeDate}
@@ -125,11 +118,11 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
           <button
             onClick={onOpenYieldLog}
-            className="px-3 py-1.5 rounded-full text-xs font-semibold inline-flex items-center gap-1 transition-transform active:scale-95"
+            className="h-9 px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 press"
             style={{
-              background: 'var(--gold-wash)',
-              color: 'var(--gold-deep)',
-              border: '1px solid rgba(229,163,43,0.35)'
+              background: 'rgba(229, 163, 43, 0.18)',
+              color: '#F8CB6A',
+              border: '1px solid rgba(229, 163, 43, 0.38)'
             }}
           >
             <Plus className="w-3.5 h-3.5" />
@@ -137,92 +130,114 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </button>
         </div>
 
-        <div className="flex items-center gap-3.5">
-          {/* Compact SVG Progress Ring */}
-          <div className="relative w-[124px] h-[124px] shrink-0 flex items-center justify-center">
-            <svg width="124" height="124" viewBox="0 0 128 128" className="-rotate-90">
-              <circle cx="64" cy="64" r={R} fill="none" stroke="#EFE7D7" strokeWidth="11" />
+        {/* Center Metrics: Gold Ring + Delivered Liters */}
+        <div className="flex items-center gap-5">
+          <div className="relative w-[104px] h-[104px] shrink-0 flex items-center justify-center">
+            <svg width="104" height="104" viewBox="0 0 104 104" className="-rotate-90">
+              <circle cx="52" cy="52" r={R} fill="none" stroke="rgba(255,253,249,0.12)" strokeWidth="8" />
               <circle
-                cx="64"
-                cy="64"
+                cx="52"
+                cy="52"
                 r={R}
                 fill="none"
-                stroke="#1F7A52"
-                strokeWidth="11"
+                stroke="#E5A32B"
+                strokeWidth="8"
                 strokeLinecap="round"
                 strokeDasharray={C.toFixed(1)}
-                strokeDashoffset={(C * (1 - pctDelivered)).toFixed(1)}
-                style={{ transition: 'stroke-dashoffset 500ms var(--spring)' }}
+                strokeDashoffset={(C * (1 - pctNum / 100)).toFixed(1)}
+                style={{ transition: 'stroke-dashoffset 600ms var(--spring)' }}
               />
             </svg>
-            <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-              <span className="text-[9px] font-bold uppercase tracking-wider text-[var(--ink-faint)]">
-                Delivered
+            <div className="absolute inset-0 flex flex-col items-center justify-center">
+              <span className="font-serif-display text-[22px] font-semibold tabular leading-none text-[#FFFDF9]">
+                {pctNum}%
               </span>
-              <span className="font-serif-display text-[22px] font-bold leading-none tabular mt-0.5 text-[var(--ink)]">
-                {stats.delivered.toFixed(1)}L
-              </span>
-              <span className="text-[10px] font-semibold tabular mt-0.5 text-[var(--ink-soft)]">
-                of {yld.total}L
-              </span>
+              <span className="text-[11px] font-medium text-[#FFFDF9]/55 mt-0.5">sent</span>
             </div>
           </div>
 
-          {/* Right: Buffalo & Cow Split */}
-          <div className="flex-1 space-y-2 min-w-0">
-            <div
-              className="rounded-2xl px-3 py-2.5"
-              style={{ background: 'var(--buffalo-wash)', border: '1px solid rgba(74,68,88,0.14)' }}
-            >
-              <div className="flex items-center justify-between text-xs font-bold tabular">
-                <span style={{ color: 'var(--buffalo)' }}>Buffalo (₹{data.settings.rates.buffalo}/L)</span>
-                <span className="text-[var(--ink)]">{stats.buffaloL} L</span>
+          <div className="min-w-0 flex-1 space-y-2.5">
+            <div>
+              <div className="font-serif-display text-[32px] font-semibold leading-none tabular text-[#FFFDF9]">
+                {stats.delivered.toFixed(1)}
+                <span className="text-[16px] font-normal text-[#FFFDF9]/65 ml-1">L</span>
               </div>
-              <div className="text-[10.5px] text-[var(--ink-soft)] tabular mt-0.5">
-                Yield: {yld.buffalo} L
+              <div className="text-[12px] text-[#FFFDF9]/65 tabular mt-1">
+                of {yld.total} L farm yield collected
               </div>
             </div>
 
-            <div
-              className="rounded-2xl px-3 py-2.5"
-              style={{ background: 'var(--cow-wash)', border: '1px solid rgba(229,163,43,0.22)' }}
-            >
-              <div className="flex items-center justify-between text-xs font-bold tabular">
-                <span style={{ color: 'var(--gold-deep)' }}>Cow (₹{data.settings.rates.cow}/L)</span>
-                <span className="text-[var(--ink)]">{stats.cowL} L</span>
+            <div className="grid grid-cols-2 divide-x divide-white/12 pt-1">
+              <div className="pr-3">
+                <div className="text-[11px] uppercase tracking-[0.05em] text-[#FFFDF9]/55">Buffalo</div>
+                <div className="font-serif-display text-[17px] font-semibold tabular text-[#FFFDF9]">
+                  {stats.buffaloL}L <span className="text-[11px] font-sans font-normal text-[#FFFDF9]/50">/ {yld.buffalo}</span>
+                </div>
               </div>
-              <div className="text-[10.5px] text-[var(--ink-soft)] tabular mt-0.5">
-                Yield: {yld.cow} L
+              <div className="pl-3">
+                <div className="text-[11px] uppercase tracking-[0.05em] text-[#FFFDF9]/55">Cow</div>
+                <div className="font-serif-display text-[17px] font-semibold tabular text-[#FFFDF9]">
+                  {stats.cowL}L <span className="text-[11px] font-sans font-normal text-[#FFFDF9]/50">/ {yld.cow}</span>
+                </div>
               </div>
             </div>
           </div>
         </div>
-      </section>
 
-      {/* 3 Compact Stat Cards: Sales | Homes | Saved Sheets */}
-      <section className="grid grid-cols-3 gap-2">
+        {/* Hero Footer Strip: Today's Balance -> Jumps to Money */}
         <button
           onClick={() => onNavigateTab('money', 'balance')}
-          className="ms-card p-3 text-left transition-transform active:scale-95"
+          className="w-full h-11 px-3.5 rounded-[12px] flex items-center justify-between gap-2 press"
+          style={{
+            background: 'rgba(255, 253, 249, 0.08)',
+            border: '1px solid rgba(255, 253, 249, 0.1)'
+          }}
         >
-          <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">{sessTitle} Sales</div>
-          <div className="font-serif-display text-[18px] font-bold tabular mt-0.5 text-[var(--emerald)]">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#FFFDF9]/70">
+            Today&apos;s Balance
+          </span>
+          <div className="flex items-center gap-1.5">
+            <span
+              className="font-serif-display text-[18px] font-semibold tabular"
+              style={{ color: balance.net >= 0 ? '#7CE0AD' : '#F8A999' }}
+            >
+              {balance.net >= 0 ? `+${formatINR(balance.net)}` : formatINR(balance.net)}
+            </span>
+            <ChevronRight className="w-4 h-4 text-[#FFFDF9]/55" />
+          </div>
+        </button>
+      </section>
+
+      {/* ONE UNIFIED L1 PORCELAIN STAT STRIP (3 Hairline-Divided Cells) */}
+      <section className="s-card grid grid-cols-3 divide-x divide-[var(--hairline)]">
+        <button
+          onClick={() => onNavigateTab('money', 'balance')}
+          className="py-3.5 px-2.5 text-center press"
+        >
+          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+            Sales
+          </div>
+          <div className="font-serif-display text-[20px] font-semibold tabular text-[var(--emerald)] mt-1">
             {formatINR(stats.revenue)}
           </div>
-          <div className="text-[10px] text-[var(--ink-soft)]">Auto-calc</div>
+          <div className="text-[12px] text-[var(--ink-soft)] mt-0.5">{sessTitle}</div>
         </button>
 
         <button
           onClick={() => onNavigateTab('deliveries')}
-          className="ms-card p-3 text-left transition-transform active:scale-95"
+          className="py-3.5 px-2.5 text-center press"
         >
-          <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Homes</div>
-          <div className="font-serif-display text-[18px] font-bold tabular mt-0.5 text-[var(--ink)]">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+            Homes
+          </div>
+          <div className="font-serif-display text-[20px] font-semibold tabular text-[var(--ink)] mt-1">
             {stats.activeHomes}
-            <span className="text-xs font-normal text-[var(--ink-faint)]">/{stats.totalAssignedHomes}</span>
+            <span className="text-[13px] font-sans font-normal text-[var(--ink-faint)]">
+              /{stats.totalAssignedHomes}
+            </span>
           </div>
           <div
-            className="text-[10px] font-semibold"
+            className="text-[12px] font-medium mt-0.5"
             style={{ color: stats.offCount ? 'var(--clay)' : 'var(--emerald)' }}
           >
             {stats.offCount} off
@@ -231,115 +246,68 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
         <button
           onClick={() => onNavigateTab('money', 'sheets')}
-          className="ms-card p-3 text-left transition-transform active:scale-95"
+          className="py-3.5 px-2.5 text-center press"
         >
-          <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Sheets</div>
-          <div className="font-serif-display text-[18px] font-bold tabular mt-0.5 text-[var(--ink)]">
+          <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+            Sheets
+          </div>
+          <div className="font-serif-display text-[20px] font-semibold tabular text-[var(--ink)] mt-1">
             {savedCount}
           </div>
-          <div className="text-[10px] font-semibold text-[var(--gold-deep)]">Saved</div>
+          <div className="text-[12px] text-[var(--ink-soft)] mt-0.5">Saved</div>
         </button>
       </section>
 
-      {/* Compact Deworming / Health Reminder Alert Banner */}
+      {/* Subtle Health Alert Strip (only if due/overdue) */}
       {urgentBatches.length > 0 && (
         <button
           onClick={() => onNavigateTab('herd', 'cattle')}
-          className="w-full ms-card p-3 text-left flex items-center justify-between gap-2.5 transition-transform active:scale-[0.99]"
-          style={{
-            background: overdueBatches.length > 0 ? 'var(--clay-wash)' : 'var(--gold-wash)',
-            borderColor: overdueBatches.length > 0 ? 'rgba(192,73,47,0.3)' : 'rgba(229,163,43,0.35)'
-          }}
+          className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left press ${
+            overdueCount > 0 ? 's-tint-clay' : 's-tint-gold'
+          }`}
         >
-          <div className="flex items-center gap-2.5 min-w-0">
+          <div className="flex items-center gap-3 min-w-0">
             <span
-              className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[#FFFDF9]"
-              style={{
-                background: overdueBatches.length > 0 ? 'var(--clay)' : 'var(--gold-deep)'
-              }}
+              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[#FFFDF9]"
+              style={{ background: overdueCount > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
             >
               <BellRing className="w-4 h-4" />
             </span>
             <div className="min-w-0">
               <div
-                className="text-xs font-bold truncate"
-                style={{ color: overdueBatches.length > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
+                className="text-[14px] font-semibold truncate"
+                style={{ color: overdueCount > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
               >
-                {overdueBatches.length > 0
-                  ? `${overdueBatches.reduce((s, b) => s + b.items.length, 0)} Health Reminders Overdue`
-                  : `${urgentBatches[0].protocol} Due Soon (${urgentBatches[0].items.length} cattle)`}
+                {overdueCount > 0
+                  ? `${overdueCount} Deworming Overdue`
+                  : `${urgentBatches[0].protocol} Due Soon`}
               </div>
-              <div className="text-[11px] text-[var(--ink-soft)] truncate">
-                Tap to view, reschedule, or mark done
+              <div className="text-[12px] text-[var(--ink-soft)] truncate">
+                Tap to reschedule or mark done
               </div>
             </div>
           </div>
-          <span
-            className="px-2.5 py-1 rounded-full text-[10.5px] font-bold shrink-0 text-[#FFFDF9]"
-            style={{ background: overdueBatches.length > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
-          >
-            View
-          </span>
+          <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-faint)]" />
         </button>
       )}
 
-      {/* Today's Balance Card (Income - Expenses) */}
-      <button
-        onClick={() => onNavigateTab('money', 'balance')}
-        className="w-full ms-card p-3.5 text-left space-y-2.5 transition-transform active:scale-[0.99]"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div className="flex items-center gap-2.5 min-w-0">
-            <span
-              className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0 text-[#FFFDF9]"
-              style={{ background: 'var(--ink)' }}
-            >
-              <Wallet className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <div className="text-xs font-bold text-[var(--ink)]">Today&apos;s Balance</div>
-              <div className="text-[11px] text-[var(--ink-soft)] truncate">
-                Tap to log Feed, Medicine, Labour or Extra Income
-              </div>
-            </div>
-          </div>
-          <span
-            className="font-serif-display text-base font-bold tabular shrink-0"
-            style={{ color: balance.net >= 0 ? 'var(--emerald)' : 'var(--clay)' }}
-          >
-            {balance.net >= 0 ? `+${formatINR(balance.net)}` : formatINR(balance.net)}
-          </span>
-        </div>
-
-        <div className="grid grid-cols-2 gap-2 text-[11px] font-bold tabular">
-          <div
-            className="px-2.5 py-1.5 rounded-xl flex items-center justify-between"
-            style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-          >
-            <span>Income</span>
-            <span>{formatINR(balance.totalIncome)}</span>
-          </div>
-          <div
-            className="px-2.5 py-1.5 rounded-xl flex items-center justify-between"
-            style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
-          >
-            <span>Expenses</span>
-            <span>{formatINR(balance.totalExpense)}</span>
-          </div>
-        </div>
-      </button>
-
-      {/* Expandable Exceptions Today (only shown when relevant, compact) */}
+      {/* Expandable Delivery Changes (only when exceptions exist) */}
       {stats.exceptions.length > 0 && (
-        <section className="ms-card overflow-hidden">
+        <section className="s-card overflow-hidden">
           <button
             onClick={() => setExceptionsOpen((o) => !o)}
-            className="w-full px-3.5 py-2.5 flex items-center justify-between text-left"
+            className="w-full h-12 px-4 flex items-center justify-between text-left"
           >
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2.5">
               <AlertCircle className="w-4 h-4 text-[var(--clay)]" />
-              <span className="text-xs font-bold text-[var(--ink)]">
-                Delivery Changes Today · {stats.exceptions.length}
+              <span className="text-[14px] font-semibold text-[var(--ink)]">
+                Changes Today
+              </span>
+              <span
+                className="text-[11px] font-bold px-2 py-0.5 rounded-full tabular"
+                style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+              >
+                {stats.exceptions.length}
               </span>
             </div>
             <ChevronDown
@@ -348,90 +316,85 @@ export const TodayView: React.FC<TodayViewProps> = ({
             />
           </button>
 
-          {exceptionsOpen && (
-            <div className="px-3.5 pb-3 pt-1 border-t border-[var(--hairline)] space-y-1.5">
-              {stats.exceptions.map((ex) => (
-                <div
-                  key={ex.customer.id}
-                  className="flex items-center justify-between py-1.5 px-2.5 rounded-xl"
-                  style={{ background: 'var(--canvas)' }}
-                >
-                  <div className="min-w-0">
-                    <div className="text-xs font-semibold truncate">{ex.customer.name}</div>
-                    <div className="text-[10.5px] text-[var(--ink-soft)]">{ex.customer.lane}</div>
+          <div className="accordion-grid" data-open={exceptionsOpen}>
+            <div className="accordion-inner">
+              <div className="px-4 pb-3 pt-1 border-t border-[var(--hairline)] space-y-2">
+                {stats.exceptions.map((ex) => (
+                  <div
+                    key={ex.customer.id}
+                    className="flex items-center justify-between py-2 px-3 rounded-[12px]"
+                    style={{ background: 'var(--canvas)' }}
+                  >
+                    <div className="min-w-0">
+                      <div className="text-[14px] font-semibold truncate">{ex.customer.name}</div>
+                      <div className="text-[12px] text-[var(--ink-soft)]">{ex.customer.lane}</div>
+                    </div>
+                    <div className="flex items-center gap-2.5 shrink-0">
+                      <span
+                        className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                        style={{
+                          background: ex.kind === 'off' ? 'var(--clay-wash)' : 'var(--gold-wash)',
+                          color: ex.kind === 'off' ? 'var(--clay)' : 'var(--gold-deep)'
+                        }}
+                      >
+                        {ex.label}
+                      </span>
+                      <button
+                        onClick={() => onRestoreCustomer(ex.customer.id)}
+                        className="text-[12px] font-semibold underline text-[var(--emerald)]"
+                      >
+                        Reset
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex items-center gap-2 shrink-0">
-                    <span
-                      className="px-2 py-0.5 rounded-full text-[10.5px] font-bold"
-                      style={{
-                        background: ex.kind === 'off' ? 'var(--clay-wash)' : 'var(--gold-wash)',
-                        color: ex.kind === 'off' ? 'var(--clay)' : 'var(--gold-deep)'
-                      }}
-                    >
-                      {ex.label}
-                    </span>
-                    <button
-                      onClick={() => onRestoreCustomer(ex.customer.id)}
-                      className="text-[11px] font-bold underline text-[var(--emerald)]"
-                    >
-                      Reset
-                    </button>
-                  </div>
-                </div>
-              ))}
+                ))}
+              </div>
             </div>
-          )}
+          </div>
         </section>
       )}
 
-      {/* Compact AI Voice / Bill Scan Trigger */}
+      {/* Demoted 56px Tinted Row: Voice Assistant & Bill Scanner */}
       <button
         onClick={() => onOpenAI('voice')}
-        className="w-full ms-card p-3 flex items-center justify-between gap-2.5 text-left transition-transform active:scale-[0.99]"
-        style={{
-          background: 'linear-gradient(135deg, #FFFDF9 0%, #FDF2DC 100%)',
-          borderColor: 'rgba(229,163,43,0.4)'
-        }}
+        className="w-full px-4 py-3 s-tint-gold flex items-center justify-between gap-3 text-left press"
       >
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-3 min-w-0">
           <span
-            className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 text-[#FFFDF9]"
+            className="w-10 h-10 rounded-full flex items-center justify-center shrink-0 text-[#FFFDF9]"
             style={{ background: 'var(--gold)' }}
           >
-            <Mic className="w-4 h-4" />
+            <Mic className="w-5 h-5" />
           </span>
           <div className="min-w-0">
-            <div className="text-xs font-bold text-[var(--ink)]">Voice Assistant &amp; Bill Scanner</div>
-            <div className="text-[11px] text-[var(--ink-soft)] truncate">
-              Speak in Telugu/English or scan any shop bill
+            <div className="text-[14px] font-semibold text-[var(--ink)]">Voice Assistant &amp; Bill Scan</div>
+            <div className="text-[12px] text-[var(--ink-soft)] truncate">
+              Speak in Telugu/English or scan shop receipts
             </div>
           </div>
         </div>
-        <span
-          className="px-2.5 py-1 rounded-full text-[10.5px] font-bold shrink-0"
-          style={{
-            background: 'var(--porcelain)',
-            color: 'var(--gold-deep)',
-            border: '1px solid rgba(229,163,43,0.35)'
-          }}
-        >
-          Open AI
-        </span>
+        <ChevronRight className="w-4 h-4 shrink-0 text-[var(--gold-deep)]" />
       </button>
 
-      {/* Close & Save Session Sheet (Slide + Quick Close) */}
-      <section className="ms-card p-3.5 space-y-2.5">
-        <div>
-          <div className="text-xs font-bold text-[var(--ink)]">Close &amp; Save {sessTitle} Session</div>
-          <div className="text-[11px] text-[var(--ink-soft)]">
-            Saves a permanent session sheet and moves to <strong>{nextSessLabel}</strong>.
-          </div>
+      {/* Close & Save Session Section */}
+      <section className="pt-1 space-y-2.5">
+        <div className="flex items-baseline justify-between px-1">
+          <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+            Finish {sessTitle}
+          </span>
+          <span className="text-[12px] text-[var(--ink-soft)]">
+            Saves sheet → {nextSessLabel}
+          </span>
         </div>
 
         <div
           ref={trackRef}
-          className="relative h-[50px] rounded-full overflow-hidden select-none touch-none"
-          style={{ background: 'var(--canvas-deep)', border: '1px solid var(--hairline)' }}
+          className="relative h-[52px] rounded-full overflow-hidden select-none touch-none"
+          style={{
+            background: 'var(--porcelain)',
+            border: '1px solid var(--hairline)',
+            boxShadow: 'var(--shadow-xs)'
+          }}
         >
           <div
             className="absolute inset-y-0 left-0 rounded-full"
@@ -446,31 +409,30 @@ export const TodayView: React.FC<TodayViewProps> = ({
             onPointerMove={onPointerMove}
             onPointerUp={onPointerUp}
             onPointerCancel={onPointerUp}
-            className="absolute top-[4px] w-[40px] h-[40px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing z-10"
+            className="absolute top-[4px] w-[42px] h-[42px] rounded-full flex items-center justify-center cursor-grab active:cursor-grabbing z-10"
             style={{
               left: `${4 + slidePx}px`,
-              background: 'var(--porcelain)',
-              color: 'var(--emerald)',
-              boxShadow: '0 2px 8px rgba(30,42,33,0.22)',
+              background: 'var(--emerald)',
+              color: '#FFFDF9',
+              boxShadow: '0 2px 8px rgba(31,122,82,0.3)',
               transition: dragState.current.active ? 'none' : 'left 240ms var(--spring)'
             }}
           >
             <ChevronRight className="w-5 h-5" strokeWidth={2.4} />
           </div>
           <div className="absolute inset-0 flex items-center justify-center pointer-events-none">
-            <span className="text-xs font-bold tracking-wide pl-8 text-[var(--ink-soft)]">
-              Slide to Close {sessTitle} →
+            <span className="text-[14px] font-semibold pl-8 text-[var(--ink-soft)]">
+              Slide to Close {sessTitle}
             </span>
           </div>
         </div>
 
         <button
           onClick={onCloseSession}
-          className="w-full py-2 rounded-xl text-[11px] font-bold transition-transform active:scale-[0.99]"
+          className="w-full h-11 rounded-[12px] text-[14px] font-semibold press"
           style={{
-            background: 'var(--canvas)',
-            border: '1px solid var(--hairline)',
-            color: 'var(--ink-soft)'
+            background: 'var(--canvas-deep)',
+            color: 'var(--ink)'
           }}
         >
           Quick Close {sessTitle}

@@ -1,6 +1,8 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileSpreadsheet, Info, X } from 'lucide-react';
+import { Check, Copy, FileSpreadsheet, Info } from 'lucide-react';
 import type { Customer, Medicine, MedicineForm, MilkType, ShedId } from '../types';
+import { ModalSheet } from './ModalSheet';
+import { UnderlineTabs } from './UIPrimitives';
 
 export type ImportEntityKind = 'customers' | 'medicines';
 
@@ -80,18 +82,6 @@ function parseNumberOr(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? +n.toFixed(1) : fallback;
 }
 
-interface ParsedCustomerRow {
-  valid: boolean;
-  reason?: string;
-  item?: Omit<Customer, 'id' | 'active'>;
-}
-
-interface ParsedMedicineRow {
-  valid: boolean;
-  reason?: string;
-  item?: Omit<Medicine, 'id' | 'updatedAt'>;
-}
-
 export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   open,
   kind,
@@ -115,7 +105,7 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     }
   }, [open, kind, sheetUrl]);
 
-  const parsedCustomers = useMemo<ParsedCustomerRow[]>(() => {
+  const parsedCustomers = useMemo(() => {
     if (activeKind !== 'customers' || !rawText.trim()) return [];
     const lines = rawText
       .split(/\r?\n/)
@@ -123,58 +113,45 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       .filter(Boolean);
     if (lines.length === 0) return [];
     const delim = detectDelimiter(lines);
-
     const firstCells = splitRow(lines[0], delim).map((c) => c.toLowerCase());
     const hasHeader =
       firstCells.some((c) => c.includes('name') || c.includes('customer')) &&
       firstCells.some((c) => c.includes('phone') || c.includes('milk') || c.includes('morning') || c.includes('whatsapp'));
     const dataLines = hasHeader ? lines.slice(1) : lines;
 
-    return dataLines.map((line) => {
-      const cells = splitRow(line, delim);
-      const name = (cells[0] || '').trim();
-      if (!name) return { valid: false, reason: 'Missing customer name' };
-
-      const col1 = (cells[1] || '').trim();
-      const col1LooksLikeMilk = /^(b|c|buffalo|cow)$/i.test(col1);
-
-      let phone = '';
-      let milkType: MilkType = 'buffalo';
-      let morningRegular = 1.0;
-      let eveningRegular = 0.5;
-      const rowShed: ShedId = 'shed1';
-      let lane = 'Main Road';
-
-      if (col1LooksLikeMilk) {
-        milkType = parseMilkType(col1);
-        morningRegular = parseNumberOr(cells[2], 1.0);
-        eveningRegular = parseNumberOr(cells[3], 0);
-        phone = (cells[4] || '').replace(/[^\d+]/g, '');
-        lane = (cells[5] || '').trim() || 'Main Road';
-      } else {
-        phone = col1.replace(/[^\d+]/g, '');
-        milkType = parseMilkType(cells[2]);
-        morningRegular = parseNumberOr(cells[3], 1.0);
-        eveningRegular = parseNumberOr(cells[4], 0);
-        lane = (cells[5] || '').trim() || (cells[6] || '').trim() || 'Main Road';
-      }
-
-      return {
-        valid: true,
-        item: {
-          name,
-          phone,
-          milkType,
-          morningRegular,
-          eveningRegular,
-          shedId: rowShed,
-          lane
+    return dataLines
+      .map((line): Omit<Customer, 'id' | 'active'> | null => {
+        const cells = splitRow(line, delim);
+        const name = (cells[0] || '').trim();
+        if (!name) return null;
+        const col1 = (cells[1] || '').trim();
+        const col1IsMilk = /^(b|c|buffalo|cow)$/i.test(col1);
+        const rowShed: ShedId = 'shed1';
+        if (col1IsMilk) {
+          return {
+            name,
+            milkType: parseMilkType(col1),
+            morningRegular: parseNumberOr(cells[2], 1.0),
+            eveningRegular: parseNumberOr(cells[3], 0),
+            phone: (cells[4] || '').replace(/[^\d+]/g, ''),
+            lane: (cells[5] || '').trim() || 'Main Road',
+            shedId: rowShed
+          };
         }
-      };
-    });
+        return {
+          name,
+          phone: col1.replace(/[^\d+]/g, ''),
+          milkType: parseMilkType(cells[2]),
+          morningRegular: parseNumberOr(cells[3], 1.0),
+          eveningRegular: parseNumberOr(cells[4], 0),
+          lane: (cells[5] || '').trim() || (cells[6] || '').trim() || 'Main Road',
+          shedId: rowShed
+        };
+      })
+      .filter((x): x is Omit<Customer, 'id' | 'active'> => Boolean(x));
   }, [activeKind, rawText]);
 
-  const parsedMedicines = useMemo<ParsedMedicineRow[]>(() => {
+  const parsedMedicines = useMemo(() => {
     if (activeKind !== 'medicines' || !rawText.trim()) return [];
     const lines = rawText
       .split(/\r?\n/)
@@ -182,38 +159,31 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       .filter(Boolean);
     if (lines.length === 0) return [];
     const delim = detectDelimiter(lines);
-
     const firstCells = splitRow(lines[0], delim).map((c) => c.toLowerCase());
     const hasHeader =
       firstCells.some((c) => c.includes('medicine') || c.includes('drug') || c.includes('name')) &&
       firstCells.some((c) => c.includes('cause') || c.includes('dose') || c.includes('form') || c.includes('use'));
     const dataLines = hasHeader ? lines.slice(1) : lines;
 
-    return dataLines.map((line) => {
-      const cells = splitRow(line, delim);
-      const name = (cells[0] || '').trim();
-      if (!name) return { valid: false, reason: 'Missing medicine name' };
-
-      const form = normalizeMedicineForm(cells[1] || 'OTHER');
-      const cause = (cells[2] || '').trim() || 'General veterinary use';
-      const usage = (cells[3] || '').trim() || 'As advised by veterinarian';
-      const adultDose = (cells[4] || '').trim() || 'Check label';
-      const calfDose = (cells[5] || '').trim() || 'Check vet dose';
-      const notes = (cells[6] || '').trim() || undefined;
-
-      return {
-        valid: true,
-        item: { name, form, cause, usage, adultDose, calfDose, notes }
-      };
-    });
+    return dataLines
+      .map((line): Omit<Medicine, 'id' | 'updatedAt'> | null => {
+        const cells = splitRow(line, delim);
+        const name = (cells[0] || '').trim();
+        if (!name) return null;
+        return {
+          name,
+          form: normalizeMedicineForm(cells[1] || 'OTHER'),
+          cause: (cells[2] || '').trim() || 'General veterinary use',
+          usage: (cells[3] || '').trim() || 'As advised by veterinarian',
+          adultDose: (cells[4] || '').trim() || 'Check label',
+          calfDose: (cells[5] || '').trim() || 'Check vet dose',
+          notes: (cells[6] || '').trim() || undefined
+        };
+      })
+      .filter((x): x is Omit<Medicine, 'id' | 'updatedAt'> => Boolean(x));
   }, [activeKind, rawText]);
 
-  if (!open) return null;
-
-  const validCustomers = parsedCustomers.filter((r) => r.valid && r.item).map((r) => r.item!);
-  const validMedicines = parsedMedicines.filter((r) => r.valid && r.item).map((r) => r.item!);
-  const validCount = activeKind === 'customers' ? validCustomers.length : validMedicines.length;
-  const totalCount = activeKind === 'customers' ? parsedCustomers.length : parsedMedicines.length;
+  const validCount = activeKind === 'customers' ? parsedCustomers.length : parsedMedicines.length;
 
   const handleCopyTemplate = async () => {
     const tpl = activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV;
@@ -230,267 +200,188 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     if (onSaveSheetUrl && urlInput.trim() !== sheetUrl) {
       onSaveSheetUrl(urlInput.trim());
     }
-    if (activeKind === 'customers' && onImportCustomers && validCustomers.length > 0) {
-      onImportCustomers(validCustomers, mode);
+    if (activeKind === 'customers' && onImportCustomers && parsedCustomers.length > 0) {
+      onImportCustomers(parsedCustomers, mode);
       setRawText('');
       onClose();
-    } else if (activeKind === 'medicines' && onImportMedicines && validMedicines.length > 0) {
-      onImportMedicines(validMedicines, mode);
+    } else if (activeKind === 'medicines' && onImportMedicines && parsedMedicines.length > 0) {
+      onImportMedicines(parsedMedicines, mode);
       setRawText('');
       onClose();
     }
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      style={{ background: 'rgba(30,42,33,0.48)', backdropFilter: 'blur(4px)' }}
-      onClick={onClose}
+    <ModalSheet
+      open={open}
+      onClose={onClose}
+      title="Google Sheet Sync"
+      subtitle="Copy rows from Google Sheets or Excel and paste below"
+      headerLeft={
+        <span
+          className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0"
+          style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+        >
+          <FileSpreadsheet className="w-5 h-5" />
+        </span>
+      }
+      footer={
+        <button
+          type="button"
+          disabled={validCount === 0}
+          onClick={handleImport}
+          className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] disabled:opacity-40 press"
+          style={{ background: 'var(--emerald)' }}
+        >
+          Sync {validCount || ''} {activeKind === 'customers' ? 'Customers' : 'Medicines'}
+        </button>
+      }
     >
-      <div
-        className="w-full max-w-md max-h-[90vh] flex flex-col rounded-t-[28px] sm:rounded-[28px] overflow-hidden"
-        style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {/* Header */}
-        <div className="px-5 pt-5 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
-          <div className="flex items-center gap-2.5">
-            <span
-              className="w-8 h-8 rounded-xl flex items-center justify-center"
-              style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-            >
-              <FileSpreadsheet className="w-4 h-4" />
+      <div className="space-y-4">
+        {onImportCustomers && onImportMedicines && (
+          <UnderlineTabs
+            items={[
+              { id: 'customers', label: 'Customers' },
+              { id: 'medicines', label: 'Medical List' }
+            ]}
+            activeId={activeKind}
+            onChange={(next) => {
+              setActiveKind(next);
+              setRawText('');
+            }}
+          />
+        )}
+
+        {onSaveSheetUrl && (
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <label className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--ink-faint)]">
+                Google Sheet Link (Optional)
+              </label>
+              {lastSync && <span className="text-[11px] text-[var(--ink-faint)]">Synced {lastSync}</span>}
+            </div>
+            <input
+              type="text"
+              value={urlInput}
+              onChange={(e) => setUrlInput(e.target.value)}
+              onBlur={() => onSaveSheetUrl(urlInput.trim())}
+              placeholder="https://docs.google.com/spreadsheets/d/..."
+              className="ms-input text-[13px]"
+            />
+          </div>
+        )}
+
+        <div className="s-card p-3.5 space-y-2">
+          <div className="flex items-center justify-between gap-2">
+            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink)]">
+              <Info className="w-4 h-4 text-[var(--emerald)]" />
+              Expected Columns
             </span>
-            <div>
-              <h3 className="font-serif-display text-base font-bold leading-tight text-[var(--ink)]">
-                Google Sheet Link &amp; Sync
-              </h3>
-              <div className="text-[11px] text-[var(--ink-soft)]">
-                Copy rows from Google Sheets or Excel &amp; paste below
-              </div>
-            </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center"
-            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-
-        {/* Body */}
-        <div className="p-4 overflow-y-auto space-y-3">
-          {/* Optional Sheet URL Bookmark */}
-          {onSaveSheetUrl && (
-            <div
-              className="rounded-2xl p-3 space-y-1.5"
-              style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-            >
-              <div className="flex items-center justify-between text-[10.5px]">
-                <span className="font-bold text-[var(--ink)]">Google Sheet Link (optional)</span>
-                {lastSync && <span className="text-[var(--ink-faint)]">Last sync: {lastSync}</span>}
-              </div>
-              <input
-                type="text"
-                value={urlInput}
-                onChange={(e) => setUrlInput(e.target.value)}
-                onBlur={() => onSaveSheetUrl(urlInput.trim())}
-                placeholder="https://docs.google.com/spreadsheets/d/..."
-                className="w-full px-3 py-2 rounded-xl text-xs outline-none"
-                style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-              />
-            </div>
-          )}
-
-          {/* Switcher between Customers & Medicines Tabs */}
-          {onImportCustomers && onImportMedicines && (
-            <div className="ms-well grid grid-cols-2 p-1 rounded-[14px]">
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveKind('customers');
-                  setRawText('');
-                }}
-                className="py-1.5 rounded-[11px] text-xs font-bold transition-all"
-                style={{
-                  background: activeKind === 'customers' ? 'var(--porcelain)' : 'transparent',
-                  color: activeKind === 'customers' ? 'var(--ink)' : 'var(--ink-soft)',
-                  boxShadow: activeKind === 'customers' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-                }}
-              >
-                Customers Tab
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveKind('medicines');
-                  setRawText('');
-                }}
-                className="py-1.5 rounded-[11px] text-xs font-bold transition-all"
-                style={{
-                  background: activeKind === 'medicines' ? 'var(--porcelain)' : 'transparent',
-                  color: activeKind === 'medicines' ? 'var(--ink)' : 'var(--ink-soft)',
-                  boxShadow: activeKind === 'medicines' ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-                }}
-              >
-                Medical List Tab
-              </button>
-            </div>
-          )}
-
-          {/* Template & Column Hint */}
-          <div
-            className="rounded-2xl p-3 space-y-2"
-            style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-          >
-            <div className="flex items-center justify-between gap-2">
-              <div className="flex items-center gap-1.5 text-[11px] font-bold text-[var(--ink)]">
-                <Info className="w-3.5 h-3.5 text-[var(--emerald)]" />
-                Columns (Tab or Comma separated)
-              </div>
-              <button
-                type="button"
-                onClick={handleCopyTemplate}
-                className="px-2.5 py-1 rounded-full text-[10px] font-bold inline-flex items-center gap-1"
-                style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-              >
-                {copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
-                {copied ? 'Copied' : 'Copy Template'}
-              </button>
-            </div>
-            <div className="text-[11px] font-mono text-[var(--ink-soft)] leading-relaxed break-words">
-              {activeKind === 'customers'
-                ? 'Name | Phone | MilkType (Buffalo/Cow) | MorningL | EveningL | Lane'
-                : 'Medicine | Form (INJ_IM / ORAL_LIQUID / BOLUS) | Cause | Usage | AdultDose | CalfDose | Notes'}
-            </div>
-          </div>
-
-          {/* Options Row */}
-          <div className="grid grid-cols-2 gap-2">
-            <div className="ms-well grid grid-cols-2 p-1 rounded-xl">
-              <button
-                type="button"
-                onClick={() => setMode('update')}
-                className="py-1.5 rounded-lg text-[11px] font-bold transition-all"
-                style={{
-                  background: mode === 'update' ? 'var(--porcelain)' : 'transparent',
-                  color: mode === 'update' ? 'var(--ink)' : 'var(--ink-soft)',
-                  boxShadow: mode === 'update' ? '0 1px 2px rgba(60,46,20,0.12)' : 'none'
-                }}
-              >
-                Add &amp; Update
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode('add')}
-                className="py-1.5 rounded-lg text-[11px] font-bold transition-all"
-                style={{
-                  background: mode === 'add' ? 'var(--porcelain)' : 'transparent',
-                  color: mode === 'add' ? 'var(--ink)' : 'var(--ink-soft)',
-                  boxShadow: mode === 'add' ? '0 1px 2px rgba(60,46,20,0.12)' : 'none'
-                }}
-              >
-                Add Only
-              </button>
-            </div>
-
             <button
               type="button"
-              onClick={() =>
-                setRawText(activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV)
-              }
-              className="px-3 py-1.5 rounded-xl text-[11px] font-bold text-[var(--ink-soft)]"
-              style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
+              onClick={handleCopyTemplate}
+              className="h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 press"
+              style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
             >
-              Load Sample Rows
+              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copied ? 'Copied' : 'Copy Template'}
+            </button>
+          </div>
+          <div className="text-[12px] font-mono text-[var(--ink-soft)] leading-relaxed break-words">
+            {activeKind === 'customers'
+              ? 'Name · Phone · Buffalo/Cow · MorningL · EveningL · Street'
+              : 'Medicine · Form · Cause · Usage · AdultDose · CalfDose · Notes'}
+          </div>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <div className="ms-well grid grid-cols-2 p-1 rounded-[12px] flex-1">
+            <button
+              type="button"
+              onClick={() => setMode('update')}
+              className="h-8 rounded-[9px] text-[12px] font-semibold"
+              style={{
+                background: mode === 'update' ? 'var(--porcelain)' : 'transparent',
+                color: mode === 'update' ? 'var(--ink)' : 'var(--ink-soft)'
+              }}
+            >
+              Add &amp; Update
+            </button>
+            <button
+              type="button"
+              onClick={() => setMode('add')}
+              className="h-8 rounded-[9px] text-[12px] font-semibold"
+              style={{
+                background: mode === 'add' ? 'var(--porcelain)' : 'transparent',
+                color: mode === 'add' ? 'var(--ink)' : 'var(--ink-soft)'
+              }}
+            >
+              Add Only
             </button>
           </div>
 
-          {/* Paste Box */}
-          <textarea
-            rows={5}
-            value={rawText}
-            onChange={(e) => setRawText(e.target.value)}
-            placeholder={
-              activeKind === 'customers'
-                ? 'Paste rows from Google Sheets here...\nRamesh Goud\t9848011111\tBuffalo\t1.0\t0.5\tGandhi Nagar'
-                : 'Paste rows from Google Sheets here...\nMelonex\tINJ_IM\tFever & Pain\tDeep IM once daily\t15-20 ml IM\t3-5 ml IM\tAfter food'
-            }
-            className="w-full p-3 rounded-2xl text-xs font-mono outline-none resize-none"
-            style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)' }}
-          />
-
-          {/* Live Preview Table */}
-          {totalCount > 0 && (
-            <div className="space-y-1.5">
-              <div className="flex items-center justify-between text-[11px] font-bold">
-                <span className="text-[var(--emerald)]">
-                  Preview: {validCount} ready {totalCount > validCount ? `(${totalCount - validCount} skipped)` : ''}
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setRawText('')}
-                  className="text-[var(--ink-faint)] underline"
-                >
-                  Clear
-                </button>
-              </div>
-              <div
-                className="max-h-36 overflow-y-auto rounded-2xl divide-y"
-                style={{
-                  background: 'var(--porcelain)',
-                  border: '1px solid var(--hairline)'
-                }}
-              >
-                {activeKind === 'customers'
-                  ? validCustomers.slice(0, 12).map((c, idx) => (
-                      <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                        <div className="min-w-0">
-                          <div className="font-bold text-[var(--ink)] truncate">{c.name}</div>
-                          <div className="text-[10px] text-[var(--ink-soft)] truncate">
-                            {c.phone || 'No phone'} · {c.lane}
-                          </div>
-                        </div>
-                        <span className="font-bold tabular shrink-0 text-[var(--emerald)]">
-                          {c.milkType === 'buffalo' ? 'Buff' : 'Cow'} · {c.morningRegular}M/{c.eveningRegular}E
-                        </span>
-                      </div>
-                    ))
-                  : validMedicines.slice(0, 12).map((m, idx) => (
-                      <div key={idx} className="px-3 py-2 flex items-center justify-between gap-2 text-[11px]">
-                        <div className="min-w-0">
-                          <div className="font-bold text-[var(--ink)] truncate">{m.name}</div>
-                          <div className="text-[10px] text-[var(--ink-soft)] truncate">{m.cause}</div>
-                        </div>
-                        <span className="font-bold shrink-0 text-[var(--gold-deep)] text-[10px]">
-                          {m.adultDose}
-                        </span>
-                      </div>
-                    ))}
-                {validCount > 12 && (
-                  <div className="px-3 py-1.5 text-center text-[10px] font-semibold text-[var(--ink-faint)]">
-                    + {validCount - 12} more rows
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-        </div>
-
-        {/* Footer */}
-        <div className="p-4 border-t border-[var(--hairline)]">
           <button
             type="button"
-            disabled={validCount === 0}
-            onClick={handleImport}
-            className="w-full py-3 rounded-2xl text-xs font-bold text-[#FFFDF9] disabled:opacity-40 transition-transform active:scale-[0.98]"
-            style={{ background: 'var(--emerald)' }}
+            onClick={() =>
+              setRawText(activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV)
+            }
+            className="h-10 px-3.5 rounded-[12px] text-[12px] font-semibold press"
+            style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink-soft)' }}
           >
-            Sync {validCount || ''} {activeKind === 'customers' ? 'Customers' : 'Medicines'}
+            Load Sample
           </button>
         </div>
+
+        <textarea
+          rows={5}
+          value={rawText}
+          onChange={(e) => setRawText(e.target.value)}
+          placeholder="Paste rows copied from Google Sheets..."
+          className="ms-input font-mono text-[12px] resize-none min-h-[120px]"
+        />
+
+        {validCount > 0 && (
+          <div className="space-y-2">
+            <div className="flex items-center justify-between text-[12px] font-semibold">
+              <span className="text-[var(--emerald)]">Ready to sync: {validCount} rows</span>
+              <button
+                type="button"
+                onClick={() => setRawText('')}
+                className="text-[var(--ink-faint)] underline"
+              >
+                Clear
+              </button>
+            </div>
+            <div className="s-card max-h-40 overflow-y-auto divide-y divide-[var(--hairline)]">
+              {activeKind === 'customers'
+                ? parsedCustomers.slice(0, 12).map((c, idx) => (
+                    <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px]">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink)] truncate">{c.name}</div>
+                        <div className="text-[12px] text-[var(--ink-soft)] truncate">
+                          {c.phone || 'No phone'} · {c.lane}
+                        </div>
+                      </div>
+                      <span className="text-[12px] font-semibold tabular shrink-0 text-[var(--emerald)]">
+                        {c.morningRegular}M / {c.eveningRegular}E
+                      </span>
+                    </div>
+                  ))
+                : parsedMedicines.slice(0, 12).map((m, idx) => (
+                    <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px]">
+                      <div className="min-w-0">
+                        <div className="font-semibold text-[var(--ink)] truncate">{m.name}</div>
+                        <div className="text-[12px] text-[var(--ink-soft)] truncate">{m.cause}</div>
+                      </div>
+                      <span className="text-[12px] font-semibold shrink-0 text-[var(--gold-deep)]">
+                        {m.adultDose}
+                      </span>
+                    </div>
+                  ))}
+            </div>
+          </div>
+        )}
       </div>
-    </div>
+    </ModalSheet>
   );
 };

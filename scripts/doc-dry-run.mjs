@@ -79,6 +79,9 @@ const symbolChecks = [
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
   { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
+  { file: 'src/components/ModalSheet.tsx', symbols: ['ModalSheet', 'useBodyScrollLock', 'createPortal'] },
+  { file: 'src/components/UIPrimitives.tsx', symbols: ['UnderlineTabs', 'ChipRail'] },
+  { file: 'src/components/AISheet.tsx', symbols: ['createPortal', 'useBodyScrollLock'] },
   { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings'] }
 ];
 
@@ -113,6 +116,21 @@ check('Zero hardcoded Gemini/Google API keys in repo', () => {
     for (const pat of leakPatterns) {
       assert(!pat.test(txt), `Potential secret leak matching ${pat} in ${rel}`);
     }
+  }
+});
+
+check('CSS regression guard: src/index.css never uses transform: translateY(0) in keyframes', () => {
+  const css = fs.readFileSync(path.join(ROOT, 'src/index.css'), 'utf8');
+  assert(!/transform\s*:\s*translateY\(0\)/.test(css), 'Found transform: translateY(0) in src/index.css which traps fixed modals!');
+});
+
+check('Portal guard: all fixed inset-0 overlays live only in ModalSheet.tsx & AISheet.tsx', () => {
+  const compDir = path.join(ROOT, 'src/components');
+  for (const f of fs.readdirSync(compDir)) {
+    if (!f.endsWith('.tsx')) continue;
+    if (f === 'ModalSheet.tsx' || f === 'AISheet.tsx') continue;
+    const txt = fs.readFileSync(path.join(compDir, f), 'utf8');
+    assert(!txt.includes('fixed inset-0'), `Non-portal fixed inset-0 modal found in src/components/${f}`);
   }
 });
 

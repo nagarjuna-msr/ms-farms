@@ -25,12 +25,14 @@ ms-farms/
     │   ├── aiService.ts            # 4-Lane Decision-2 router, Pure Insight, 16-medicine ₹0 lookup
     │   └── firebaseSync.ts         # Optional Google Sign-In & Firestore pull/push
     └── components/
-        ├── TodayView.tsx           # Compact yield ring, Buffalo/Cow split, Today Balance, Quick Close
-        ├── DeliveriesView.tsx      # Exception-first delivery rows & Customer Edit Drawer
+        ├── ModalSheet.tsx          # Portal-based bottom-sheet primitive (`createPortal` + iOS scroll lock)
+        ├── UIPrimitives.tsx        # Shared `UnderlineTabs` & horizontal `ChipRail` navigation controls
+        ├── TodayView.tsx           # Dark Espresso Hero (yield ring + live balance), stat strip, Quick Close
+        ├── DeliveriesView.tsx      # Airy 76px delivery rows, horizontal ChipRail & Customer Edit Drawer
         ├── HerdView.tsx            # 4 sub-tabs: Flat Cattle (Reschedule/Batch) | 16 Meds | Deworm | Calving
-        ├── MoneyView.tsx           # 3 sub-tabs: Balance (+Income/-Expense/CSV) | Bills Queue | Saved Sheets
+        ├── MoneyView.tsx           # 3 sub-tabs: Balance (+Income/-Expense/CSV) | Accordion Bills Queue | Sheets
         ├── PasteImportSheet.tsx    # Unified Google Sheet Link & TSV/CSV Sync (Customers & Medicines)
-        ├── AISheet.tsx             # Unified Telugu Voice/Text/Camera chat & Fast Action sheet
+        ├── AISheet.tsx             # Portal-based Telugu Voice/Text/Camera chat & Fast Action sheet
         ├── SettingsAuditSheet.tsx  # Farm Name, UPI ID, Rates, AI toggles, Cloud Sync, Audit Undo
         └── YieldLogModal.tsx       # Buffalo & Cow Milk Yield editor
 ```

@@ -55,38 +55,38 @@ export default function App() {
       >
         {/* Clean Single-Farm Sticky Top Header */}
         <header
-          className="sticky top-0 z-30 px-4 py-3 border-b"
+          className="sticky top-0 z-30 px-4 py-2.5 border-b"
           style={{
-            background: 'rgba(247, 242, 232, 0.92)',
+            background: 'rgba(247, 242, 232, 0.94)',
             backdropFilter: 'blur(16px)',
             WebkitBackdropFilter: 'blur(16px)',
             borderColor: 'rgba(230, 220, 200, 0.85)'
           }}
         >
-          <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center justify-between gap-2 min-h-[42px]">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 font-serif-display text-sm font-bold text-[#FFFDF9]"
+                className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0 font-serif-display text-[14px] font-bold text-[#FFFDF9]"
                 style={{
-                  background: 'linear-gradient(145deg, #27382B 0%, #17221A 100%)',
-                  boxShadow: '0 2px 6px rgba(30,42,33,0.2)'
+                  background: 'linear-gradient(155deg, #243428 0%, #17221A 100%)',
+                  boxShadow: '0 2px 8px rgba(23,34,26,0.22)'
                 }}
               >
                 MS
               </div>
               <div className="leading-tight min-w-0">
-                <div className="font-serif-display text-[17px] font-bold tracking-tight text-[var(--ink)] truncate">
+                <div className="font-serif-display text-[18px] font-bold tracking-tight text-[var(--ink)] truncate">
                   {farmName}
                 </div>
                 <button
                   onClick={() => store.setActiveSession(isMorning ? 'evening' : 'morning')}
-                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)]"
+                  className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] press"
                   title="Tap to switch Morning / Evening"
                 >
                   {isMorning ? (
-                    <Sun className="w-3 h-3 text-[#D98E12]" />
+                    <Sun className="w-3.5 h-3.5 text-[#D98E12]" />
                   ) : (
-                    <Moon className="w-3 h-3 text-[var(--buffalo)]" />
+                    <Moon className="w-3.5 h-3.5 text-[var(--buffalo)]" />
                   )}
                   <span className="truncate">
                     {formatDateShort(store.activeDate)} · {isMorning ? 'Morning' : 'Evening'}
@@ -98,7 +98,7 @@ export default function App() {
             <div className="flex items-center gap-1.5 shrink-0">
               <button
                 onClick={() => setSheetModal({ open: true, kind: 'customers' })}
-                className="h-8 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-transform active:scale-95"
+                className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 press"
                 style={{
                   background: 'var(--porcelain)',
                   border: '1px solid var(--hairline)',
@@ -112,18 +112,19 @@ export default function App() {
 
               <button
                 onClick={() => setSettingsSheet({ open: true, tab: 'audit' })}
-                className="relative w-8 h-8 rounded-full flex items-center justify-center transition-transform active:scale-90"
+                className="relative w-9 h-9 rounded-full flex items-center justify-center press"
                 style={{
                   background: 'var(--porcelain)',
                   border: '1px solid var(--hairline)',
                   color: 'var(--ink-soft)'
                 }}
                 title="Activity History & Undo"
+                aria-label="Activity History"
               >
                 <History className="w-4 h-4" />
                 {store.data.audit.length > 0 && (
                   <span
-                    className="absolute -top-1 -right-1 min-w-[16px] h-4 px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular"
+                    className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular"
                     style={{ background: 'var(--gold)', color: 'var(--ink)' }}
                   >
                     {store.data.audit.length}
@@ -133,13 +134,14 @@ export default function App() {
 
               <button
                 onClick={() => setSettingsSheet({ open: true, tab: 'settings' })}
-                className="w-8 h-8 rounded-full flex items-center justify-center transition-transform active:scale-90"
+                className="w-9 h-9 rounded-full flex items-center justify-center press"
                 style={{
                   background: 'var(--porcelain)',
                   border: '1px solid var(--hairline)',
                   color: 'var(--ink-soft)'
                 }}
                 title="Settings"
+                aria-label="Settings"
               >
                 <Settings className="w-4 h-4" />
               </button>
@@ -148,7 +150,7 @@ export default function App() {
         </header>
 
         {/* Active Screen */}
-        <main className="flex-1 px-4 pt-3 pb-28">
+        <main className="flex-1 px-4 pt-3.5 pb-[108px]">
           {tab === 'today' && (
             <TodayView
               data={store.data}
@@ -218,24 +220,24 @@ export default function App() {
 
         {/* Floating Undo Toast */}
         {store.toast && (
-          <div className="fixed left-1/2 -translate-x-1/2 bottom-[86px] w-[calc(100%-28px)] max-w-[432px] z-40 anim-in">
+          <div className="fixed left-1/2 -translate-x-1/2 bottom-[90px] w-[calc(100%-28px)] max-w-[432px] z-[80] anim-in">
             <div
-              className="rounded-2xl px-3.5 py-2.5 flex items-center justify-between gap-2.5 text-[#FFFDF9]"
-              style={{ background: 'var(--ink)', boxShadow: '0 12px 28px rgba(30,42,33,0.32)' }}
+              className="rounded-2xl px-4 py-3 flex items-center justify-between gap-2.5 text-[#FFFDF9]"
+              style={{ background: 'var(--ink)', boxShadow: '0 14px 32px rgba(23,34,26,0.34)' }}
             >
-              <div className="flex items-center gap-2 min-w-0">
+              <div className="flex items-center gap-2.5 min-w-0">
                 <span
                   className="w-5 h-5 rounded-full flex items-center justify-center shrink-0"
                   style={{ background: 'var(--emerald)' }}
                 >
                   <Check className="w-3 h-3" strokeWidth={2.6} />
                 </span>
-                <span className="text-xs font-medium truncate">{store.toast.message}</span>
+                <span className="text-[13px] font-medium truncate">{store.toast.message}</span>
               </div>
               {store.toast.auditId && (
                 <button
                   onClick={() => store.undoAudit(store.toast!.auditId!)}
-                  className="px-2.5 py-1 rounded-full text-xs font-bold shrink-0"
+                  className="px-3 py-1.5 rounded-full text-[12px] font-bold shrink-0 press"
                   style={{ background: 'var(--gold)', color: 'var(--ink)' }}
                 >
                   Undo
@@ -247,12 +249,13 @@ export default function App() {
 
         {/* Fixed 4-Tab Bottom Navigation + Central AI Voice Orb */}
         <nav
-          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[460px] h-[74px] px-2 pb-2 grid grid-cols-[1fr_1fr_76px_1fr_1fr] items-center z-30 border-t"
+          className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[460px] min-h-[72px] px-2 pt-1.5 pb-[max(8px,env(safe-area-inset-bottom))] grid grid-cols-[1fr_1fr_76px_1fr_1fr] items-center z-30 border-t"
           style={{
-            background: 'rgba(255, 253, 249, 0.94)',
+            background: 'rgba(255, 253, 249, 0.96)',
             backdropFilter: 'blur(18px)',
             WebkitBackdropFilter: 'blur(18px)',
-            borderColor: 'var(--hairline)'
+            borderColor: 'var(--hairline)',
+            boxShadow: '0 -4px 20px rgba(28, 38, 30, 0.04)'
           }}
         >
           <NavBtn active={tab === 'today'} label="Today" onClick={() => setTab('today')}>

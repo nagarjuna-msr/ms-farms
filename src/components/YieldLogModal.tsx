@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { X } from 'lucide-react';
 import type { FarmData, SessionType } from '../types';
 import { formatDateShort, getSessionMilkYield } from '../utils/farmMath';
+import { ModalSheet } from './ModalSheet';
 
 interface YieldLogModalProps {
   open: boolean;
@@ -31,114 +31,86 @@ export const YieldLogModal: React.FC<YieldLogModalProps> = ({
     }
   }, [open, data, activeDate, activeSession]);
 
-  if (!open) return null;
-
   const total = +((parseFloat(buffVal) || 0) + (parseFloat(cowVal) || 0)).toFixed(1);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
-    const b = Math.max(0, parseFloat(buffVal) || 0);
-    const c = Math.max(0, parseFloat(cowVal) || 0);
-    onSave(b, c);
+    onSave(Math.max(0, parseFloat(buffVal) || 0), Math.max(0, parseFloat(cowVal) || 0));
     onClose();
   };
 
   return (
-    <div
-      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4"
-      style={{ background: 'rgba(30,42,33,0.45)', backdropFilter: 'blur(4px)' }}
-      onClick={onClose}
+    <ModalSheet
+      open={open}
+      onClose={onClose}
+      title={`Log ${activeSession === 'morning' ? 'Morning' : 'Evening'} Yield`}
+      subtitle={`${data.settings.farmName || 'MS Farms'} · ${formatDateShort(activeDate)}`}
+      footer={
+        <button
+          type="submit"
+          form="yield-log-form"
+          className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] press"
+          style={{ background: 'var(--emerald)' }}
+        >
+          Save Yield ({total} L)
+        </button>
+      }
     >
-      <div
-        className="w-full max-w-md rounded-t-[28px] sm:rounded-[28px] p-5 space-y-4"
-        style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-        onClick={(e) => e.stopPropagation()}
-      >
-        <div className="flex items-center justify-between">
-          <div>
-            <h3 className="font-serif-display text-lg font-bold text-[var(--ink)]">
-              Log {activeSession === 'morning' ? 'Morning' : 'Evening'} Yield
-            </h3>
-            <div className="text-xs text-[var(--ink-soft)]">
-              {data.settings.farmName || 'MS Farms'} · {formatDateShort(activeDate)}
+      <form id="yield-log-form" onSubmit={handleSubmit} className="space-y-4">
+        <div className="grid grid-cols-2 gap-3">
+          <label className="s-card p-3.5 block">
+            <span
+              className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold"
+              style={{ background: 'var(--buffalo-wash)', color: 'var(--buffalo)' }}
+            >
+              Buffalo Milk
+            </span>
+            <div className="flex items-baseline gap-1 mt-2.5">
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min="0"
+                autoFocus
+                value={buffVal}
+                onChange={(e) => setBuffVal(e.target.value)}
+                className="w-full font-serif-display text-[26px] font-semibold tabular bg-transparent outline-none"
+              />
+              <span className="text-[14px] font-semibold text-[var(--ink-soft)]">L</span>
             </div>
-          </div>
-          <button
-            onClick={onClose}
-            className="w-8 h-8 rounded-full flex items-center justify-center"
-            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-          >
-            <X className="w-4 h-4" />
-          </button>
+          </label>
+
+          <label className="s-card p-3.5 block">
+            <span
+              className="inline-block px-2 py-0.5 rounded-full text-[11px] font-semibold"
+              style={{ background: 'var(--cow-wash)', color: 'var(--gold-deep)' }}
+            >
+              Cow Milk
+            </span>
+            <div className="flex items-baseline gap-1 mt-2.5">
+              <input
+                type="number"
+                inputMode="decimal"
+                step="0.5"
+                min="0"
+                value={cowVal}
+                onChange={(e) => setCowVal(e.target.value)}
+                className="w-full font-serif-display text-[26px] font-semibold tabular bg-transparent outline-none"
+              />
+              <span className="text-[14px] font-semibold text-[var(--ink-soft)]">L</span>
+            </div>
+          </label>
         </div>
 
-        <form onSubmit={handleSubmit} className="space-y-3">
-          <div className="grid grid-cols-2 gap-2.5">
-            <label
-              className="ms-card p-3 block"
-              style={{ background: 'var(--porcelain)', borderColor: 'rgba(74,68,88,0.25)' }}
-            >
-              <span
-                className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold"
-                style={{ background: 'var(--buffalo-wash)', color: 'var(--buffalo)' }}
-              >
-                Buffalo Milk (L)
-              </span>
-              <div className="flex items-baseline gap-1 mt-2">
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  autoFocus
-                  value={buffVal}
-                  onChange={(e) => setBuffVal(e.target.value)}
-                  className="w-full font-serif-display text-2xl font-bold tabular bg-transparent outline-none"
-                />
-                <span className="text-xs font-bold text-[var(--ink-soft)]">L</span>
-              </div>
-            </label>
-
-            <label
-              className="ms-card p-3 block"
-              style={{ background: 'var(--porcelain)', borderColor: 'rgba(229,163,43,0.35)' }}
-            >
-              <span
-                className="inline-block px-2 py-0.5 rounded-full text-[10px] font-bold"
-                style={{ background: 'var(--cow-wash)', color: 'var(--gold-deep)' }}
-              >
-                Cow Milk (L)
-              </span>
-              <div className="flex items-baseline gap-1 mt-2">
-                <input
-                  type="number"
-                  step="0.5"
-                  min="0"
-                  value={cowVal}
-                  onChange={(e) => setCowVal(e.target.value)}
-                  className="w-full font-serif-display text-2xl font-bold tabular bg-transparent outline-none"
-                />
-                <span className="text-xs font-bold text-[var(--ink-soft)]">L</span>
-              </div>
-            </label>
-          </div>
-
-          <div
-            className="rounded-2xl px-4 py-2.5 flex items-center justify-between text-xs"
-            style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-          >
-            <span className="font-semibold">Total {activeSession} yield</span>
-            <span className="font-serif-display text-lg font-bold tabular">{total} L</span>
-          </div>
-
-          <button
-            type="submit"
-            className="w-full py-3 rounded-2xl text-xs font-bold text-[#FFFDF9]"
-            style={{ background: 'var(--emerald)' }}
-          >
-            Save Yield
-          </button>
-        </form>
-      </div>
-    </div>
+        <div className="s-tint-emerald px-4 py-3 flex items-center justify-between">
+          <span className="text-[14px] font-semibold text-[var(--emerald)]">
+            Total {activeSession} yield
+          </span>
+          <span className="font-serif-display text-[22px] font-semibold tabular text-[var(--ink)]">
+            {total} L
+          </span>
+        </div>
+      </form>
+    </ModalSheet>
   );
 };
