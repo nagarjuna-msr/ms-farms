@@ -433,29 +433,33 @@ export function buildUpiQrImageUrl(upiUri: string): string {
   return `https://api.qrserver.com/v1/create-qr-code/?size=220x220&margin=8&data=${encodeURIComponent(upiUri)}`;
 }
 
-export function extractGoogleSheetInfo(rawUrl: string): { sheetId: string; gid?: string } | null {
-  const trimmed = rawUrl.trim();
-  const idMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]+)/);
-  if (!idMatch) return null;
-  const gidMatch = trimmed.match(/[?#&]gid=(\d+)/);
-  return { sheetId: idMatch[1], gid: gidMatch?.[1] };
-}
+import { resolveGoogleSheetCsvUrl } from '../utils/sheetParser';
 
 export async function fetchGoogleSheetCsv(rawUrl: string): Promise<string> {
-  const info = extractGoogleSheetInfo(rawUrl);
-  if (!info) {
+  const csvUrl = resolveGoogleSheetCsvUrl(rawUrl);
+  if (!csvUrl) {
     throw new Error('Paste a valid Google Sheets link (docs.google.com/spreadsheets/d/...)');
   }
-  const gidPart = info.gid ? `&gid=${info.gid}` : '';
-  const gvizUrl = `https://docs.google.com/spreadsheets/d/${info.sheetId}/gviz/tq?tqx=out:csv${gidPart}`;
 
-  const resp = await fetch(gvizUrl, { method: 'GET', mode: 'cors' });
+  let resp: Response;
+  try {
+    resp = await fetch(csvUrl, { method: 'GET', mode: 'cors' });
+  } catch {
+    throw new Error(
+      'Sheet blocked by privacy or network. In Google Sheets tap Share → General access → "Anyone with the link" (Viewer) and tap Fetch again.'
+    );
+  }
+
   if (!resp.ok) {
-    throw new Error('Could not read sheet — make sure Share is set to "Anyone with the link → Viewer".');
+    throw new Error(
+      'Could not read sheet — in Google Sheets tap Share → "Anyone with the link" → Viewer, then retry.'
+    );
   }
   const text = await resp.text();
   if (!text.trim() || text.trim().startsWith('<!DOCTYPE') || text.trim().startsWith('<html')) {
-    throw new Error('Sheet is private! In Google Sheets tap Share → "Anyone with the link" → Viewer, then retry.');
+    throw new Error(
+      'Sheet is private! In Google Sheets tap Share → "Anyone with the link" → Viewer, then tap Fetch again.'
+    );
   }
   return text;
 }

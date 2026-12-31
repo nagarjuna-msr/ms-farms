@@ -86,16 +86,16 @@ export function useFarmStore() {
     new Date().getHours() >= 14 ? 'evening' : 'morning'
   );
   const [shedFilter, setShedFilter] = useState<ShedFilter>('all');
-  const [toast, setToast] = useState<{ message: string; auditId?: string } | null>(null);
+  const [toast, setToast] = useState<{ message: string; auditId?: string; undoFn?: () => void } | null>(null);
   const [cloudUser, setCloudUser] = useState<User | null>(null);
   const [firebaseReady, setFirebaseReady] = useState<boolean>(false);
   const [syncStatus, setSyncStatus] = useState<'local' | 'syncing' | 'synced' | 'offline'>('local');
   const toastTimer = useRef<number | null>(null);
 
-  const showToast = useCallback((message: string, auditId?: string) => {
-    setToast({ message, auditId });
+  const showToast = useCallback((message: string, auditId?: string, undoFn?: () => void) => {
+    setToast({ message, auditId, undoFn });
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
-    toastTimer.current = window.setTimeout(() => setToast(null), 5000);
+    toastTimer.current = window.setTimeout(() => setToast(null), 5500);
   }, []);
 
   useEffect(() => {
@@ -464,13 +464,72 @@ export function useFarmStore() {
     [showToast]
   );
 
+  const deleteCustomer = useCallback(
+    (id: string) => {
+      const target = data.customers.find((c) => c.id === id);
+      if (!target) return;
+      const targetIdx = data.customers.findIndex((c) => c.id === id);
+
+      const removedOverrides: Record<string, (typeof data.deliveryOverrides)[string]> = {};
+      for (const [k, v] of Object.entries(data.deliveryOverrides)) {
+        if (k.endsWith(`_${id}`)) removedOverrides[k] = v;
+      }
+
+      setData((prev) => {
+        const nextOverrides = { ...prev.deliveryOverrides };
+        for (const k of Object.keys(nextOverrides)) {
+          if (k.endsWith(`_${id}`)) delete nextOverrides[k];
+        }
+        return {
+          ...prev,
+          customers: prev.customers.filter((c) => c.id !== id),
+          deliveryOverrides: nextOverrides,
+          lastUpdatedAt: new Date().toISOString()
+        };
+      });
+
+      showToast(`Deleted customer: ${target.name}`, undefined, () => {
+        setData((prev) => {
+          if (prev.customers.some((c) => c.id === target.id)) return prev;
+          const restored = [...prev.customers];
+          restored.splice(Math.min(targetIdx, restored.length), 0, target);
+          return {
+            ...prev,
+            customers: restored,
+            deliveryOverrides: { ...prev.deliveryOverrides, ...removedOverrides },
+            lastUpdatedAt: new Date().toISOString()
+          };
+        });
+        showToast(`Restored customer: ${target.name} ✓`);
+      });
+    },
+    [data.customers, data.deliveryOverrides, showToast]
+  );
+
   const upsertCustomersBatch = useCallback(
     (items: Array<Omit<Customer, 'id' | 'active'>>, mode: 'add' | 'update') => {
+      if (items.length === 0) return;
+      // Compute accurate toast counts cleanly against current snapshot (avoids React updater timing bug)
+      const simList = [...data.customers];
       let added = 0;
       let updated = 0;
+      for (const item of items) {
+        const matchIdx =
+          mode === 'update'
+            ? simList.findIndex(
+                (c) =>
+                  c.name.toLowerCase() === item.name.toLowerCase() ||
+                  (item.phone && c.phone && c.phone.replace(/\D/g, '') === item.phone.replace(/\D/g, ''))
+              )
+            : -1;
+        if (matchIdx >= 0) updated++;
+        else added++;
+      }
+
+      const batchTs = Date.now();
       setData((prev) => {
         const nextList = [...prev.customers];
-        for (const item of items) {
+        items.forEach((item, idx) => {
           const matchIdx =
             mode === 'update'
               ? nextList.findIndex(
@@ -481,16 +540,14 @@ export function useFarmStore() {
               : -1;
           if (matchIdx >= 0) {
             nextList[matchIdx] = { ...nextList[matchIdx], ...item, active: true };
-            updated++;
           } else {
             nextList.unshift({
               ...item,
-              id: `cust-imp-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+              id: `cust-imp-${batchTs}-${idx}-${Math.floor(Math.random() * 999)}`,
               active: true
             });
-            added++;
           }
-        }
+        });
         return {
           ...prev,
           customers: nextList,
@@ -503,7 +560,7 @@ export function useFarmStore() {
       });
       showToast(`Customers synced: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
     },
-    [showToast]
+    [data.customers, showToast]
   );
 
   // ==================== MEDICINE KIT CRUD & SHEET IMPORT ====================
@@ -559,28 +616,36 @@ export function useFarmStore() {
 
   const upsertMedicinesBatch = useCallback(
     (items: Array<Omit<Medicine, 'id' | 'updatedAt'>>, mode: 'add' | 'update') => {
+      if (items.length === 0) return;
       let added = 0;
       let updated = 0;
+      for (const item of items) {
+        const exists =
+          mode === 'update' &&
+          data.medicines.some((m) => m.name.toLowerCase() === item.name.toLowerCase());
+        if (exists) updated++;
+        else added++;
+      }
+
       const now = new Date().toISOString();
+      const batchTs = Date.now();
       setData((prev) => {
         const nextList = [...prev.medicines];
-        for (const item of items) {
-          const idx =
+        items.forEach((item, idx) => {
+          const matchIdx =
             mode === 'update'
               ? nextList.findIndex((m) => m.name.toLowerCase() === item.name.toLowerCase())
               : -1;
-          if (idx >= 0) {
-            nextList[idx] = { ...nextList[idx], ...item, updatedAt: now };
-            updated++;
+          if (matchIdx >= 0) {
+            nextList[matchIdx] = { ...nextList[matchIdx], ...item, updatedAt: now };
           } else {
             nextList.unshift({
               ...item,
-              id: `med-imp-${Date.now()}-${Math.floor(Math.random() * 9999)}`,
+              id: `med-imp-${batchTs}-${idx}-${Math.floor(Math.random() * 999)}`,
               updatedAt: now
             });
-            added++;
           }
-        }
+        });
         return {
           ...prev,
           medicines: nextList,
@@ -593,7 +658,7 @@ export function useFarmStore() {
       });
       showToast(`Medicines synced: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
     },
-    [showToast]
+    [data.medicines, showToast]
   );
 
   // ==================== HERD, EASY RESCHEDULE & BATCH SCHEDULES ====================
@@ -1286,6 +1351,7 @@ export function useFarmStore() {
     toggleCloseSession,
     addCustomer,
     updateCustomer,
+    deleteCustomer,
     upsertCustomersBatch,
     addMedicine,
     updateMedicine,

@@ -19,7 +19,9 @@ ms-farms/
 └── src/
     ├── types.ts                    # Domain types, IncomeEntry, SavedSessionSheet, PROTOCOL_DEFAULTS
     ├── data/seed.ts                # Seed data, 16-medicine buildSeedMedicines, migrateFarmData
-    ├── utils/farmMath.ts           # Calendar math, calf derivation, yield/balance/billing, CSV export
+    ├── utils/
+    │   ├── farmMath.ts             # Calendar math, calf derivation, yield/balance/billing, CSV export
+    │   └── sheetParser.ts          # Header-aware & smart-heuristic Customers/Medicines parser + Sheet URL resolver
     ├── store/useFarmStore.ts       # Local-first state hook, undoable audit log, Firebase sync
     ├── hooks/usePWAInstall.ts      # Captures beforeinstallprompt, standalone & iOS/WhatsApp detection
     ├── services/

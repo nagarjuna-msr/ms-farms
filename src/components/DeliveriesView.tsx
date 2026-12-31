@@ -5,7 +5,8 @@ import {
   Phone,
   Plus,
   RotateCcw,
-  Search
+  Search,
+  Trash2
 } from 'lucide-react';
 import type { Customer, FarmData, MilkType, SessionType } from '../types';
 import {
@@ -26,6 +27,7 @@ interface DeliveriesViewProps {
   onRestoreRegular: (customerId: string) => void;
   onAddCustomer: (c: Omit<Customer, 'id' | 'active'>) => void;
   onUpdateCustomer: (id: string, patch: Partial<Customer>) => void;
+  onDeleteCustomer: (id: string) => void;
   onOpenSheetSync: () => void;
 }
 
@@ -44,12 +46,14 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
   onRestoreRegular,
   onAddCustomer,
   onUpdateCustomer,
+  onDeleteCustomer,
   onOpenSheetSync
 }) => {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'buffalo' | 'cow' | 'off' | 'paused'>('all');
   const [addOpen, setAddOpen] = useState(false);
   const [editingCustomerId, setEditingCustomerId] = useState<string | null>(null);
+  const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false);
 
   // Add customer form
   const [name, setName] = useState('');
@@ -125,6 +129,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
 
   const openEditDrawer = (c: Customer) => {
     setEditingCustomerId(c.id);
+    setConfirmDeleteOpen(false);
     setEditName(c.name);
     setEditPhone(c.phone);
     setEditLane(c.lane);
@@ -590,6 +595,60 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                 >
                   {editActive ? 'Active' : 'Paused'}
                 </button>
+              </div>
+
+              {/* Safe 2-Step Delete Customer */}
+              <div
+                className="rounded-2xl p-3.5 space-y-2.5"
+                style={{
+                  background: confirmDeleteOpen ? 'var(--clay-wash)' : 'var(--canvas)',
+                  border: `1px solid ${confirmDeleteOpen ? 'rgba(181,74,50,0.35)' : 'var(--hairline)'}`
+                }}
+              >
+                {confirmDeleteOpen ? (
+                  <div className="space-y-2.5">
+                    <div className="text-[13px] font-semibold text-[var(--clay)]">
+                      Delete {editingCustomer.name} permanently?
+                    </div>
+                    <div className="text-[12px] text-[var(--ink-soft)]">
+                      Removes customer from Deliveries &amp; future bills. Past saved sheets stay safe — and you can tap Undo immediately if deleted by mistake.
+                    </div>
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setConfirmDeleteOpen(false)}
+                        className="flex-1 h-10 rounded-[10px] text-[13px] font-semibold press"
+                        style={{ background: 'var(--porcelain)', color: 'var(--ink)' }}
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const targetId = editingCustomer.id;
+                          setConfirmDeleteOpen(false);
+                          setEditingCustomerId(null);
+                          onDeleteCustomer(targetId);
+                        }}
+                        className="flex-1 h-10 rounded-[10px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+                        style={{ background: 'var(--clay)' }}
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                        Confirm Delete
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => setConfirmDeleteOpen(true)}
+                    className="w-full h-9 rounded-[10px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                    style={{ color: 'var(--clay)' }}
+                  >
+                    <Trash2 className="w-4 h-4" />
+                    Delete Customer
+                  </button>
+                )}
               </div>
             </form>
           </div>

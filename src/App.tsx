@@ -400,6 +400,7 @@ export default function App() {
               onRestoreRegular={(cid) => store.restoreDeliveryRegular(cid)}
               onAddCustomer={store.addCustomer}
               onUpdateCustomer={store.updateCustomer}
+              onDeleteCustomer={store.deleteCustomer}
               onOpenSheetSync={() => setSheetModal({ open: true, kind: 'customers' })}
             />
           )}
@@ -441,9 +442,9 @@ export default function App() {
 
         {/* Floating Undo Toast */}
         {store.toast && (
-          <div className="fixed left-1/2 -translate-x-1/2 bottom-[90px] w-[calc(100%-28px)] max-w-[432px] z-[80] anim-in">
+          <div className="fixed inset-x-0 bottom-[90px] z-[80] flex justify-center px-3.5 pointer-events-none">
             <div
-              className="rounded-2xl px-4 py-3 flex items-center justify-between gap-2.5 text-[#FFFDF9]"
+              className="w-full max-w-[432px] rounded-2xl px-4 py-3 flex items-center justify-between gap-2.5 text-[#FFFDF9] pointer-events-auto anim-in"
               style={{ background: 'var(--ink)', boxShadow: '0 14px 32px rgba(23,34,26,0.34)' }}
             >
               <div className="flex items-center gap-2.5 min-w-0">
@@ -455,9 +456,12 @@ export default function App() {
                 </span>
                 <span className="text-[13px] font-medium truncate">{store.toast.message}</span>
               </div>
-              {store.toast.auditId && (
+              {(store.toast.auditId || store.toast.undoFn) && (
                 <button
-                  onClick={() => store.undoAudit(store.toast!.auditId!)}
+                  onClick={() => {
+                    if (store.toast?.undoFn) store.toast.undoFn();
+                    else if (store.toast?.auditId) store.undoAudit(store.toast.auditId);
+                  }}
                   className="px-3 py-1.5 rounded-full text-[12px] font-bold shrink-0 press"
                   style={{ background: 'var(--gold)', color: 'var(--ink)' }}
                 >

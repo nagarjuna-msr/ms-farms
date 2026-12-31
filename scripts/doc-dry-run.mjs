@@ -76,8 +76,9 @@ console.log('\n[2/4] Checking documented symbols against src/ & firestore.rules.
 const symbolChecks = [
   { file: 'src/types.ts', symbols: ['FarmData', 'Customer', 'Animal', 'AnimalSchedule', 'Medicine', 'IncomeEntry', 'SavedSessionSheet', 'BillSentStatus', 'RouterLane', 'PROTOCOL_DEFAULTS'] },
   { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
+  { file: 'src/utils/sheetParser.ts', symbols: ['parseCustomersTable', 'parseMedicinesTable', 'resolveGoogleSheetCsvUrl', 'detectDelimiter', 'splitRow'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
-  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
+  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'deleteCustomer', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'extractCustomersFromPhoto', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
   { file: 'src/services/saasService.ts', symbols: ['DEFAULT_SAAS_CONFIG', 'evaluateAccess', 'subscribeSaasConfig', 'saveSaasConfig', 'checkIsAdminEmail', 'ensureInitialAccessRequest', 'submitOwnerPaymentProof', 'adminUpdateFarmAccess', 'fetchGoogleSheetCsv', 'buildUpiPaymentUri'] },
   { file: 'src/components/ModalSheet.tsx', symbols: ['ModalSheet', 'useBodyScrollLock', 'createPortal'] },
@@ -148,6 +149,7 @@ await build({
   stdin: {
     contents: `
       export * from './src/utils/farmMath.ts';
+      export * from './src/utils/sheetParser.ts';
       export * from './src/data/seed.ts';
       export * from './src/services/aiService.ts';
       export { PROTOCOL_DEFAULTS } from './src/types.ts';
@@ -247,6 +249,52 @@ check('₹0 Offline Telugu phonetic customer balance lookup works accurately', (
   assert.equal(draft.lane, 'INSIGHT_OR_CHAT');
   assert.equal(draft.outputTokens, 0);
   assert(draft.assistantReply.includes(target.name));
+});
+
+check('Sheet parser handles standard TSV sample accurately (headers + exact columns)', () => {
+  const tsv = 'Name\tPhone\tMilkType\tMorningL\tEveningL\tLane\nRamesh Goud\t9848011111\tBuffalo\t1.0\t0.5\tGandhi Nagar\nSita Devi\t9848022222\tCow\t1.0\t0\tTemple Street';
+  const res = mod.parseCustomersTable(tsv);
+  assert.equal(res.detectedMode, 'headers');
+  assert.equal(res.items.length, 2);
+  assert.equal(res.items[0].name, 'Ramesh Goud');
+  assert.equal(res.items[0].phone, '9848011111');
+  assert.equal(res.items[0].milkType, 'buffalo');
+  assert.equal(res.items[0].morningRegular, 1);
+  assert.equal(res.items[0].eveningRegular, 0.5);
+  assert.equal(res.items[1].milkType, 'cow');
+  assert.equal(res.items[1].eveningRegular, 0);
+});
+
+check('Sheet parser handles reordered columns & S.No leading column', () => {
+  const csv = 'S.No,Customer Name,Morning,Evening,Type,Mobile,Area\n1,Lakshmi Devi,1.5,0.5,Cow,9848099999,RTC Colony\n2,Subba Rao,0,1.0,Buffalo,,Main Road';
+  const res = mod.parseCustomersTable(csv);
+  assert.equal(res.detectedMode, 'headers');
+  assert.equal(res.items.length, 2);
+  assert.equal(res.items[0].name, 'Lakshmi Devi');
+  assert.equal(res.items[0].milkType, 'cow');
+  assert.equal(res.items[0].morningRegular, 1.5);
+  assert.equal(res.items[0].eveningRegular, 0.5);
+  assert.equal(res.items[0].phone, '9848099999');
+  assert.equal(res.items[1].morningRegular, 0);
+  assert.equal(res.items[1].eveningRegular, 1);
+});
+
+check('Sheet parser handles space-separated copied rows without tabs/commas', () => {
+  const raw = 'Ramesh Goud 9848011111 Buffalo 1.5 0.5 Gandhi Nagar\nSita Devi 9848022222 Cow 1.0 0 Temple Street';
+  const res = mod.parseCustomersTable(raw);
+  assert.equal(res.items.length, 2);
+  assert.equal(res.items[0].name, 'Ramesh Goud');
+  assert.equal(res.items[0].phone, '9848011111');
+  assert.equal(res.items[0].morningRegular, 1.5);
+  assert.equal(res.items[0].eveningRegular, 0.5);
+  assert.equal(res.items[1].milkType, 'cow');
+});
+
+check('Google Sheets URL resolver handles standard share links AND /d/e/2PACX published URLs', () => {
+  const std = mod.resolveGoogleSheetCsvUrl('https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/edit#gid=12345');
+  assert.equal(std, 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/gviz/tq?tqx=out:csv&gid=12345');
+  const pub = mod.resolveGoogleSheetCsvUrl('https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedKey12345/pubhtml?gid=0&single=true');
+  assert.equal(pub, 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedKey12345/pub?output=csv&gid=0&single=true');
 });
 
 console.log(`\n=== DRY-RUN SUMMARY: ${passed} PASSED, ${failed} FAILED ===\n`);
