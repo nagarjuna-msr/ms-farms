@@ -23,5 +23,18 @@
   },
   "firestore": {
     "rules": "firestore.rules"
+  },
+  "auth": {
+    "providers": {
+      "googleSignIn": {
+        "oAuthBrandDisplayName": "MS Farms",
+        "supportEmail": "stockvidapp@gmail.com",
+        "authorizedRedirectUris": [
+          "https://ms-farms.firebaseapp.com/__/auth/handler",
+          "https://nagarjuna-msr.github.io/ms-farms/",
+          "http://localhost:5173"
+        ]
+      }
+    }
   }
 }
