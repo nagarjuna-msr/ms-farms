@@ -21,10 +21,13 @@ import { AISheet } from './components/AISheet';
 import { SettingsAuditSheet } from './components/SettingsAuditSheet';
 import { YieldLogModal } from './components/YieldLogModal';
 import { PasteImportSheet, type ImportEntityKind } from './components/PasteImportSheet';
+import { InstallAppBanner } from './components/InstallAppBanner';
+import { usePWAInstall } from './hooks/usePWAInstall';
 import { formatDateShort } from './utils/farmMath';
 
 export default function App() {
   const store = useFarmStore();
+  const pwa = usePWAInstall();
   const [tab, setTab] = useState<TabId>('today');
   const [herdInitialSubTab, setHerdInitialSubTab] = useState<HerdSubTab | undefined>(undefined);
   const [moneyInitialSubTab, setMoneyInitialSubTab] = useState<MoneySubTab | undefined>(undefined);
@@ -148,6 +151,22 @@ export default function App() {
             </div>
           </div>
         </header>
+
+        {/* 1-Tap PWA Install Banner (auto-hides once installed) */}
+        <InstallAppBanner
+          showBanner={pwa.showBanner}
+          canNativeInstall={pwa.canNativeInstall}
+          isIOS={pwa.isIOS}
+          isAndroid={pwa.isAndroid}
+          isInAppBrowser={pwa.isInAppBrowser}
+          guideOpen={pwa.guideOpen}
+          onCloseGuide={() => pwa.setGuideOpen(false)}
+          onDismissBanner={pwa.dismissBanner}
+          onTriggerInstall={async () => {
+            const outcome = await pwa.triggerInstall();
+            if (outcome === 'accepted') store.showToast('MS Farms app installed! ✓');
+          }}
+        />
 
         {/* Active Screen */}
         <main className="flex-1 px-4 pt-3.5 pb-[108px]">
@@ -336,6 +355,13 @@ export default function App() {
           cloudUser={store.cloudUser}
           firebaseReady={store.firebaseReady}
           syncStatus={store.syncStatus}
+          isAppInstalled={pwa.isInstalled}
+          canNativeInstall={pwa.canNativeInstall}
+          onInstallApp={async () => {
+            setSettingsSheet((s) => ({ ...s, open: false }));
+            const outcome = await pwa.triggerInstall();
+            if (outcome === 'accepted') store.showToast('MS Farms app installed! ✓');
+          }}
           onClose={() => setSettingsSheet((s) => ({ ...s, open: false }))}
           onUpdateSettings={store.updateSettings}
           onUndoAudit={store.undoAudit}

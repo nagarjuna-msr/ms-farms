@@ -21,12 +21,14 @@ ms-farms/
     ├── data/seed.ts                # Seed data, 16-medicine buildSeedMedicines, migrateFarmData
     ├── utils/farmMath.ts           # Calendar math, calf derivation, yield/balance/billing, CSV export
     ├── store/useFarmStore.ts       # Local-first state hook, undoable audit log, Firebase sync
+    ├── hooks/usePWAInstall.ts      # Captures beforeinstallprompt, standalone & iOS/WhatsApp detection
     ├── services/
     │   ├── aiService.ts            # 4-Lane Decision-2 router, Pure Insight, 16-medicine ₹0 lookup
     │   └── firebaseSync.ts         # Optional Google Sign-In & Firestore pull/push
     └── components/
         ├── ModalSheet.tsx          # Portal-based bottom-sheet primitive (`createPortal` + iOS scroll lock)
         ├── UIPrimitives.tsx        # Shared `UnderlineTabs` & horizontal `ChipRail` navigation controls
+        ├── InstallAppBanner.tsx    # 1-tap PWA Install Banner + Android/iOS/WhatsApp Install Guide sheet
         ├── TodayView.tsx           # Dark Espresso Hero (yield ring + live balance), stat strip, Quick Close
         ├── DeliveriesView.tsx      # Airy 76px delivery rows, horizontal ChipRail & Customer Edit Drawer
         ├── HerdView.tsx            # 4 sub-tabs: Flat Cattle (Reschedule/Batch) | 16 Meds | Deworm | Calving

@@ -14,13 +14,15 @@ export default defineConfig({
       registerType: 'autoUpdate',
       includeAssets: ['favicon.svg', 'apple-touch-icon.svg', 'pwa-192.png', 'pwa-512.png'],
       manifest: {
+        id: base,
         name: 'MS Farms — Dairy Farm Ledger',
         short_name: 'MS Farms',
-        description: 'Smart daily milk ledger, two-shed cattle & vaccine manager, Telugu Voice AI, and WhatsApp billing for MS Farms 1 & MS Farms 2.',
+        description: 'Smart daily milk ledger, cattle & deworming reminders, vet medicine kit, Telugu Voice AI, and WhatsApp billing for MS Farms.',
         theme_color: '#F7F2E8',
         background_color: '#F7F2E8',
         display: 'standalone',
         orientation: 'portrait',
+        categories: ['business', 'productivity', 'finance'],
         start_url: base,
         scope: base,
         icons: [
@@ -28,23 +30,32 @@ export default defineConfig({
             src: 'pwa-192.png',
             sizes: '192x192',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'any'
+          },
+          {
+            src: 'pwa-192.png',
+            sizes: '192x192',
+            type: 'image/png',
+            purpose: 'maskable'
           },
           {
             src: 'pwa-512.png',
             sizes: '512x512',
             type: 'image/png',
-            purpose: 'any maskable'
+            purpose: 'any'
           },
           {
-            src: 'favicon.svg',
-            sizes: 'any',
-            type: 'image/svg+xml'
+            src: 'pwa-512.png',
+            sizes: '512x512',
+            type: 'image/png',
+            purpose: 'maskable'
           }
         ]
       },
       workbox: {
-        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}']
+        globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2}'],
+        clientsClaim: true,
+        skipWaiting: true
       }
     })
   ],

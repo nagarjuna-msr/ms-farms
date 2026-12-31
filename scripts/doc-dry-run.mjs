@@ -81,6 +81,8 @@ const symbolChecks = [
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
   { file: 'src/components/ModalSheet.tsx', symbols: ['ModalSheet', 'useBodyScrollLock', 'createPortal'] },
   { file: 'src/components/UIPrimitives.tsx', symbols: ['UnderlineTabs', 'ChipRail'] },
+  { file: 'src/hooks/usePWAInstall.ts', symbols: ['usePWAInstall', 'beforeinstallprompt'] },
+  { file: 'src/components/InstallAppBanner.tsx', symbols: ['InstallAppBanner', 'Install MS Farms App'] },
   { file: 'src/components/AISheet.tsx', symbols: ['createPortal', 'useBodyScrollLock'] },
   { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings'] }
 ];
