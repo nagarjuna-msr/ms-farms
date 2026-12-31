@@ -11,14 +11,18 @@ import type {
   ExpenseShed,
   FarmData,
   FarmSettings,
+  IncomeCategory,
+  IncomeEntry,
   Medicine,
   Payment,
+  SavedSessionSheet,
   SessionType,
   ShedFilter,
   ShedId
 } from '../types';
 import {
   CURRENT_SCHEMA_VERSION,
+  addDaysISO,
   createCleanEmptyFarmData,
   createSeedFarmData,
   migrateFarmData,
@@ -26,8 +30,12 @@ import {
 } from '../data/seed';
 import {
   addMonthsISO,
+  getCustomerRate,
+  getEffectiveDelivery,
   getScheduleIntervalMonths,
-  getShedName,
+  getSessionMilkYield,
+  getSessionStats,
+  isCalfOn,
   overrideKey,
   syncAnimalEarliestVaccine
 } from '../utils/farmMath';
@@ -50,7 +58,6 @@ function loadInitialData(): FarmData {
       const parsed = JSON.parse(raw) as Partial<FarmData>;
       if (parsed && parsed.settings && Array.isArray(parsed.customers)) {
         if ((parsed.schemaVersion ?? 1) < CURRENT_SCHEMA_VERSION) {
-          // Keep 1 safety backup before migrating v1 -> v2
           try {
             if (!localStorage.getItem(BACKUP_V1_KEY)) {
               localStorage.setItem(BACKUP_V1_KEY, raw);
@@ -58,7 +65,6 @@ function loadInitialData(): FarmData {
           } catch {
             // ignore quota
           }
-          return migrateFarmData(parsed);
         }
         return migrateFarmData(parsed);
       }
@@ -180,7 +186,7 @@ export function useFarmStore() {
             entry: {
               source: 'manual',
               engineUsed: 'Manual Tap',
-              shedContext: cust.shedId,
+              shedContext: 'all',
               utterance: `Adjusted ${cust.name} (${session})`,
               summary: `${cust.name}: ${nextOff ? 'Marked OFF' : `${nextQty.toFixed(1)} L`}`,
               diff: `${prevQty.toFixed(1)} L → ${nextOff ? 'OFF' : `${nextQty.toFixed(1)} L`}`,
@@ -214,7 +220,7 @@ export function useFarmStore() {
             entry: {
               source: 'manual',
               engineUsed: 'Manual Tap',
-              shedContext: cust.shedId,
+              shedContext: 'all',
               utterance: `${currentlyOff ? 'Restored' : 'Marked Off'} ${cust.name} (${session})`,
               summary: `${cust.name} ${currentlyOff ? `restored (${reg} L)` : 'marked OFF'}`,
               diff: currentlyOff ? `OFF → ${reg} L` : `${prevQty} L → OFF`,
@@ -246,7 +252,7 @@ export function useFarmStore() {
             entry: {
               source: 'manual',
               engineUsed: 'Manual Tap',
-              shedContext: cust.shedId,
+              shedContext: 'all',
               utterance: `Restored regular quantity for ${cust.name}`,
               summary: `${cust.name} restored to ${reg} L`,
               diff: `${prevOv.off ? 'OFF' : `${prevOv.qty} L`} → ${reg} L`,
@@ -260,49 +266,147 @@ export function useFarmStore() {
     [activeDate, activeSession, data.customers, data.deliveryOverrides, mutateWithAudit]
   );
 
-  // ==================== SHED YIELD & SESSION CLOSE ====================
-  const setShedYield = useCallback(
-    (shedId: ShedId, liters: number, date = activeDate, session = activeSession) => {
+  // ==================== MILK YIELD & SESSION CLOSE ====================
+  const setMilkYield = useCallback(
+    (buffaloL: number, cowL: number, date = activeDate, session = activeSession) => {
       const prevDay = data.dailyYields[date];
-      const base = prevDay ?? {
-        shed1: { morning: 35.5, evening: 25.0 },
-        shed2: { morning: 26.0, evening: 19.0 }
+      const curM = getSessionMilkYield(data, date, 'morning');
+      const curE = getSessionMilkYield(data, date, 'evening');
+      const cleanBuff = Math.max(0, +buffaloL.toFixed(1));
+      const cleanCow = Math.max(0, +cowL.toFixed(1));
+      const total = +(cleanBuff + cleanCow).toFixed(1);
+
+      mutateWithAudit(
+        (prev) => {
+          const baseS1 = prevDay?.shed1 ?? { morning: 35.5, evening: 25.0 };
+          const baseS2 = prevDay?.shed2 ?? { morning: 26.0, evening: 19.0 };
+          const buffObj = {
+            morning: session === 'morning' ? cleanBuff : curM.buffalo,
+            evening: session === 'evening' ? cleanBuff : curE.buffalo
+          };
+          const cowObj = {
+            morning: session === 'morning' ? cleanCow : curM.cow,
+            evening: session === 'evening' ? cleanCow : curE.cow
+          };
+
+          return {
+            next: {
+              ...prev,
+              dailyYields: {
+                ...prev.dailyYields,
+                [date]: {
+                  shed1: { ...baseS1, [session]: cleanBuff },
+                  shed2: { ...baseS2, [session]: cleanCow },
+                  buffalo: buffObj,
+                  cow: cowObj
+                }
+              }
+            },
+            entry: {
+              source: 'manual',
+              engineUsed: 'Yield Log',
+              shedContext: 'all',
+              utterance: `Updated ${session} milk yield (${date})`,
+              summary: `${session === 'morning' ? 'Morning' : 'Evening'} yield: ${total} L`,
+              diff: `Buffalo ${cleanBuff} L · Cow ${cleanCow} L`,
+              snapshot: { dailyYields: { [date]: prevDay } }
+            }
+          };
+        },
+        `Yield saved: ${total} L (${cleanBuff}L Buff · ${cleanCow}L Cow)`
+      );
+    },
+    [activeDate, activeSession, data, mutateWithAudit]
+  );
+
+  const setShedYield = useCallback(
+    (_shedId: ShedId, liters: number, date = activeDate, session = activeSession) => {
+      const cur = getSessionMilkYield(data, date, session);
+      setMilkYield(liters, cur.cow, date, session);
+    },
+    [activeDate, activeSession, data, setMilkYield]
+  );
+
+  const closeAndAdvanceSession = useCallback(
+    (date = activeDate, session = activeSession) => {
+      const prevClosed = data.closedSessions[date] ?? { morning: false, evening: false };
+      const stats = getSessionStats(data, date, session, 'all');
+      const yld = getSessionMilkYield(data, date, session);
+      const sheetId = `sheet-${date}-${session}-${Date.now()}`;
+      const rows = data.customers
+        .filter((c) => c.active)
+        .map((c) => {
+          const eff = getEffectiveDelivery(data, date, session, c);
+          const rate = getCustomerRate(c, data);
+          return {
+            customerId: c.id,
+            name: c.name,
+            phone: c.phone,
+            milkType: c.milkType,
+            qty: eff.qty,
+            off: eff.off,
+            amount: Math.round(eff.qty * rate)
+          };
+        });
+
+      const newSheet: SavedSessionSheet = {
+        id: sheetId,
+        date,
+        session,
+        closedAt: `${date}, ${nowTimeLabel()}`,
+        yieldBuff: yld.buffalo,
+        yieldCow: yld.cow,
+        deliveredBuff: stats.buffaloL,
+        deliveredCow: stats.cowL,
+        salesAmount: stats.revenue,
+        offCount: stats.offCount,
+        rows
       };
-      const prevVal = base[shedId][session];
-      const clean = Math.max(0, +liters.toFixed(1));
-      const shedLabel = getShedName(data, shedId);
 
       mutateWithAudit(
         (prev) => ({
           next: {
             ...prev,
-            dailyYields: {
-              ...prev.dailyYields,
-              [date]: {
-                shed1: { ...base.shed1 },
-                shed2: { ...base.shed2 },
-                [shedId]: { ...base[shedId], [session]: clean }
-              }
-            }
+            closedSessions: {
+              ...prev.closedSessions,
+              [date]: { ...prevClosed, [session]: true }
+            },
+            savedSheets: [newSheet, ...(prev.savedSheets || [])].slice(0, 120)
           },
           entry: {
             source: 'manual',
-            engineUsed: 'Manual Tap',
-            shedContext: shedId,
-            utterance: `Updated ${shedLabel} ${session} milk yield`,
-            summary: `${shedLabel} ${session} yield: ${clean} L`,
-            diff: `${prevVal} L → ${clean} L`,
-            snapshot: { dailyYields: { [date]: prevDay } }
+            engineUsed: 'Session Close',
+            shedContext: 'all',
+            utterance: `Closed ${session} session (${date})`,
+            summary: `Saved ${session === 'morning' ? 'Morning' : 'Evening'} sheet (${stats.delivered} L · ₹${stats.revenue.toLocaleString('en-IN')})`,
+            diff: `${stats.delivered} L delivered · Moved to next session`,
+            snapshot: {
+              closedSessions: { [date]: prevClosed },
+              savedSheetsAddedIds: [sheetId]
+            }
           }
         }),
-        `${shedLabel} yield saved: ${clean} L`
+        session === 'morning'
+          ? `Morning sheet saved! Moved to Evening.`
+          : `Evening sheet saved! Moved to tomorrow Morning.`
       );
+
+      if (session === 'morning') {
+        setActiveSession('evening');
+      } else {
+        setActiveSession('morning');
+        setActiveDate(addDaysISO(date, 1));
+      }
     },
     [activeDate, activeSession, data, mutateWithAudit]
   );
 
   const toggleCloseSession = useCallback(
     (close: boolean, date = activeDate, session = activeSession) => {
+      if (close) {
+        closeAndAdvanceSession(date, session);
+        return;
+      }
       const prevClosed = data.closedSessions[date] ?? { morning: false, evening: false };
       mutateWithAudit(
         (prev) => ({
@@ -310,23 +414,23 @@ export function useFarmStore() {
             ...prev,
             closedSessions: {
               ...prev.closedSessions,
-              [date]: { ...prevClosed, [session]: close }
+              [date]: { ...prevClosed, [session]: false }
             }
           },
           entry: {
             source: 'manual',
-            engineUsed: 'Slide Confirm',
-            shedContext: shedFilter,
-            utterance: `${close ? 'Closed' : 'Reopened'} ${session} session (${date})`,
-            summary: `${session === 'morning' ? 'Morning' : 'Evening'} session ${close ? 'closed' : 'reopened'}`,
-            diff: close ? 'Open → Closed ✓' : 'Closed → Open',
+            engineUsed: 'Manual Tap',
+            shedContext: 'all',
+            utterance: `Reopened ${session} session (${date})`,
+            summary: `${session === 'morning' ? 'Morning' : 'Evening'} session reopened`,
+            diff: 'Closed → Open',
             snapshot: { closedSessions: { [date]: prevClosed } }
           }
         }),
-        `${session === 'morning' ? 'Morning' : 'Evening'} session ${close ? 'closed ✓' : 'reopened'}`
+        `${session === 'morning' ? 'Morning' : 'Evening'} session reopened`
       );
     },
-    [activeDate, activeSession, data.closedSessions, mutateWithAudit, shedFilter]
+    [activeDate, activeSession, closeAndAdvanceSession, data.closedSessions, mutateWithAudit]
   );
 
   // ==================== CUSTOMER CRUD & SHEET IMPORT ====================
@@ -355,7 +459,7 @@ export function useFarmStore() {
         customers: prev.customers.map((c) => (c.id === id ? { ...c, ...patch } : c)),
         lastUpdatedAt: new Date().toISOString()
       }));
-      showToast('Customer details updated ✓');
+      showToast('Customer updated ✓');
     },
     [showToast]
   );
@@ -387,14 +491,22 @@ export function useFarmStore() {
             added++;
           }
         }
-        return { ...prev, customers: nextList, lastUpdatedAt: new Date().toISOString() };
+        return {
+          ...prev,
+          customers: nextList,
+          settings: {
+            ...prev.settings,
+            googleSheetLastSync: `${todayISO()}, ${nowTimeLabel()}`
+          },
+          lastUpdatedAt: new Date().toISOString()
+        };
       });
-      showToast(`Customers imported: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
+      showToast(`Customers synced: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
     },
     [showToast]
   );
 
-  // ==================== MEDICINE KIT CRUD & GOOGLE SHEETS IMPORT ====================
+  // ==================== MEDICINE KIT CRUD & SHEET IMPORT ====================
   const addMedicine = useCallback(
     (med: Omit<Medicine, 'id' | 'updatedAt'>): Medicine => {
       const created: Medicine = {
@@ -432,7 +544,6 @@ export function useFarmStore() {
       setData((prev) => ({
         ...prev,
         medicines: prev.medicines.filter((m) => m.id !== id),
-        // Null out dangling medicineId references on schedules without deleting schedules
         herd: prev.herd.map((a) => ({
           ...a,
           schedules: (a.schedules || []).map((s) =>
@@ -470,14 +581,22 @@ export function useFarmStore() {
             added++;
           }
         }
-        return { ...prev, medicines: nextList, lastUpdatedAt: now };
+        return {
+          ...prev,
+          medicines: nextList,
+          settings: {
+            ...prev.settings,
+            googleSheetLastSync: `${todayISO()}, ${nowTimeLabel()}`
+          },
+          lastUpdatedAt: now
+        };
       });
-      showToast(`Medicines imported: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
+      showToast(`Medicines synced: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
     },
     [showToast]
   );
 
-  // ==================== HERD & AGE-BASED MULTI-PROTOCOL SCHEDULES ====================
+  // ==================== HERD, EASY RESCHEDULE & BATCH SCHEDULES ====================
   const logBatchSchedule = useCallback(
     (params: {
       animalIds: string[];
@@ -508,6 +627,7 @@ export function useFarmStore() {
           const nextHerd = prev.herd.map((animal) => {
             if (!idSet.has(animal.id)) return animal;
 
+            const calf = isCalfOn(animal, params.doneDate);
             const interval = getScheduleIntervalMonths(
               {
                 adultIntervalMonths: params.adultIntervalMonths,
@@ -517,11 +637,7 @@ export function useFarmStore() {
               params.doneDate
             );
             const nextDueDate = addMonthsISO(params.doneDate, interval);
-            const doseGiven = med
-              ? interval === params.calfIntervalMonths && params.calfIntervalMonths !== params.adultIntervalMonths
-                ? med.calfDose
-                : med.adultDose
-              : undefined;
+            const doseGiven = med ? (calf ? med.calfDose : med.adultDose) : undefined;
 
             const existingIdx = (animal.schedules || []).findIndex(
               (s) => s.protocol.toLowerCase() === params.protocol.toLowerCase()
@@ -572,8 +688,8 @@ export function useFarmStore() {
             next: { ...prev, herd: nextHerd },
             entry: {
               source: 'manual',
-              engineUsed: 'Batch Schedule',
-              shedContext: shedFilter,
+              engineUsed: 'Schedule Log',
+              shedContext: 'all',
               utterance: `Logged ${params.protocol} for ${targets.length} cattle on ${params.doneDate}`,
               summary: `${params.protocol} logged (${targets.length} cattle)`,
               diff: `Adult +${params.adultIntervalMonths}m · Calf +${params.calfIntervalMonths}m`,
@@ -581,10 +697,77 @@ export function useFarmStore() {
             }
           };
         },
-        `${params.protocol} logged for ${targets.length} cattle ✓`
+        `${params.protocol} saved for ${targets.length} cattle ✓`
       );
     },
-    [data.herd, data.medicines, mutateWithAudit, shedFilter]
+    [data.herd, data.medicines, mutateWithAudit]
+  );
+
+  const rescheduleAnimalProtocol = useCallback(
+    (params: {
+      animalId: string;
+      protocol: string;
+      nextDueDate: string;
+      intervalMonths: number;
+      medicineId?: string;
+    }) => {
+      const target = data.herd.find((a) => a.id === params.animalId);
+      if (!target) return;
+      const prevSnap: Animal = {
+        ...target,
+        vaccinations: [...target.vaccinations],
+        schedules: (target.schedules || []).map((s) => ({ ...s, history: [...s.history] }))
+      };
+      const calf = isCalfOn(target);
+
+      mutateWithAudit(
+        (prev) => {
+          const nextHerd = prev.herd.map((animal) => {
+            if (animal.id !== params.animalId) return animal;
+            const nextSchedules = [...(animal.schedules || [])];
+            const idx = nextSchedules.findIndex(
+              (s) => s.protocol.toLowerCase() === params.protocol.toLowerCase()
+            );
+            if (idx >= 0) {
+              const cur = nextSchedules[idx];
+              nextSchedules[idx] = {
+                ...cur,
+                nextDueDate: params.nextDueDate,
+                adultIntervalMonths: calf ? cur.adultIntervalMonths : params.intervalMonths,
+                calfIntervalMonths: calf ? params.intervalMonths : cur.calfIntervalMonths,
+                medicineId: params.medicineId || undefined
+              };
+            } else {
+              nextSchedules.push({
+                id: `sch-${Date.now()}`,
+                protocol: params.protocol,
+                nextDueDate: params.nextDueDate,
+                adultIntervalMonths: calf ? 3 : params.intervalMonths,
+                calfIntervalMonths: calf ? params.intervalMonths : 1,
+                medicineId: params.medicineId || undefined,
+                history: []
+              });
+            }
+            return syncAnimalEarliestVaccine({ ...animal, schedules: nextSchedules });
+          });
+
+          return {
+            next: { ...prev, herd: nextHerd },
+            entry: {
+              source: 'manual',
+              engineUsed: 'Reschedule',
+              shedContext: 'all',
+              utterance: `Rescheduled ${params.protocol} for ${target.tag} (${target.name})`,
+              summary: `${target.tag} ${params.protocol} → ${params.nextDueDate}`,
+              diff: `Every ${params.intervalMonths}m`,
+              snapshot: { animalPrev: [prevSnap] }
+            }
+          };
+        },
+        `Reminder updated for ${target.name} ✓`
+      );
+    },
+    [data.herd, mutateWithAudit]
   );
 
   const logVaccine = useCallback(
@@ -609,7 +792,11 @@ export function useFarmStore() {
   );
 
   const addAnimal = useCallback(
-    (animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations' | 'schedules'> & { schedules?: AnimalSchedule[] }): Animal => {
+    (
+      animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations' | 'schedules'> & {
+        schedules?: AnimalSchedule[];
+      }
+    ): Animal => {
       const isCalf = animal.type === 'Calf';
       const defaultSchedules: AnimalSchedule[] =
         animal.schedules && animal.schedules.length > 0
@@ -621,7 +808,11 @@ export function useFarmStore() {
                 nextDueDate: animal.nextVaccineDue || addMonthsISO(todayISO(), isCalf ? 1 : 3),
                 adultIntervalMonths: /deworm/i.test(animal.nextVaccineName || '') ? 3 : 6,
                 calfIntervalMonths: /deworm/i.test(animal.nextVaccineName || '') ? 1 : 6,
-                medicineId: /deworm/i.test(animal.nextVaccineName || '') ? 'med-deworm' : undefined,
+                medicineId: /deworm/i.test(animal.nextVaccineName || '')
+                  ? isCalf
+                    ? 'med-fentas'
+                    : 'med-deworm'
+                  : undefined,
                 history: []
               }
             ];
@@ -639,10 +830,10 @@ export function useFarmStore() {
         herd: [newAnimal, ...prev.herd],
         lastUpdatedAt: new Date().toISOString()
       }));
-      showToast(`Added ${newAnimal.tag} (${newAnimal.name}) to ${getShedName(data, newAnimal.shedId)}`);
+      showToast(`Added ${newAnimal.tag} (${newAnimal.name}) ✓`);
       return newAnimal;
     },
-    [data, showToast]
+    [showToast]
   );
 
   const moveAnimalShed = useCallback(
@@ -652,19 +843,18 @@ export function useFarmStore() {
         herd: prev.herd.map((a) => (a.id === animalId ? { ...a, shedId: newShed } : a)),
         lastUpdatedAt: new Date().toISOString()
       }));
-      showToast(`Moved animal to ${getShedName(data, newShed)}`);
     },
-    [data, showToast]
+    []
   );
 
-  // ==================== EXPENSES & PAYMENTS ====================
+  // ==================== EXPENSES, EXTRA INCOMES & BILLS ====================
   const addExpense = useCallback(
-    (exp: { shedId: ExpenseShed; category: ExpenseCategory; amount: number; note: string; date?: string }) => {
+    (exp: { shedId?: ExpenseShed; category: ExpenseCategory; amount: number; note: string; date?: string }) => {
       const id = `exp-${Date.now()}-${Math.floor(Math.random() * 999)}`;
       const entry: Expense = {
         id,
         date: exp.date || activeDate,
-        shedId: exp.shedId,
+        shedId: exp.shedId || 'shed1',
         category: exp.category,
         amount: Math.round(exp.amount),
         note: exp.note || exp.category
@@ -674,11 +864,11 @@ export function useFarmStore() {
           next: { ...prev, expenses: [entry, ...prev.expenses] },
           entry: {
             source: 'manual',
-            engineUsed: 'Manual Tap',
-            shedContext: exp.shedId === 'both' ? 'all' : exp.shedId,
-            utterance: `Expense: ${exp.category} (${getShedName(prev, exp.shedId)})`,
-            summary: `Logged ₹${entry.amount.toLocaleString('en-IN')} · ${exp.category}`,
-            diff: `+₹${entry.amount.toLocaleString('en-IN')} (${getShedName(prev, exp.shedId)})`,
+            engineUsed: 'Balance',
+            shedContext: 'all',
+            utterance: `Expense: ${exp.category}`,
+            summary: `Expense ₹${entry.amount.toLocaleString('en-IN')} · ${exp.category}`,
+            diff: `−₹${entry.amount.toLocaleString('en-IN')}`,
             snapshot: { expensesAddedIds: [id] }
           }
         }),
@@ -686,6 +876,59 @@ export function useFarmStore() {
       );
     },
     [activeDate, mutateWithAudit]
+  );
+
+  const deleteExpense = useCallback(
+    (id: string) => {
+      setData((prev) => ({
+        ...prev,
+        expenses: prev.expenses.filter((e) => e.id !== id),
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast('Expense deleted');
+    },
+    [showToast]
+  );
+
+  const addExtraIncome = useCallback(
+    (inc: { category: IncomeCategory; amount: number; note: string; date?: string }) => {
+      const id = `inc-${Date.now()}-${Math.floor(Math.random() * 999)}`;
+      const entry: IncomeEntry = {
+        id,
+        date: inc.date || activeDate,
+        category: inc.category,
+        amount: Math.round(inc.amount),
+        note: inc.note || inc.category
+      };
+      mutateWithAudit(
+        (prev) => ({
+          next: { ...prev, extraIncomes: [entry, ...(prev.extraIncomes || [])] },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Balance',
+            shedContext: 'all',
+            utterance: `Income: ${inc.category}`,
+            summary: `Income ₹${entry.amount.toLocaleString('en-IN')} · ${inc.category}`,
+            diff: `+₹${entry.amount.toLocaleString('en-IN')}`,
+            snapshot: { incomesAddedIds: [id] }
+          }
+        }),
+        `Income ₹${entry.amount.toLocaleString('en-IN')} saved`
+      );
+    },
+    [activeDate, mutateWithAudit]
+  );
+
+  const deleteExtraIncome = useCallback(
+    (id: string) => {
+      setData((prev) => ({
+        ...prev,
+        extraIncomes: (prev.extraIncomes || []).filter((i) => i.id !== id),
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast('Income entry deleted');
+    },
+    [showToast]
   );
 
   const recordPayment = useCallback(
@@ -707,19 +950,43 @@ export function useFarmStore() {
           next: { ...prev, payments: [payment, ...prev.payments] },
           entry: {
             source: 'manual',
-            engineUsed: 'Manual Tap',
-            shedContext: cust.shedId,
+            engineUsed: 'Bills',
+            shedContext: 'all',
             utterance: `Payment from ${cust.name} (${method})`,
             summary: `Received ₹${payment.amount.toLocaleString('en-IN')} from ${cust.name}`,
             diff: `+₹${payment.amount.toLocaleString('en-IN')} (${method})`,
             snapshot: { paymentsAddedIds: [id] }
           }
         }),
-        `Received ₹${payment.amount.toLocaleString('en-IN')} from ${cust.name}`
+        `Marked Paid: ${cust.name} (₹${payment.amount.toLocaleString('en-IN')})`
       );
     },
     [data.customers, mutateWithAudit]
   );
+
+  const clearMonthPayments = useCallback(
+    (customerId: string, month: string) => {
+      setData((prev) => ({
+        ...prev,
+        payments: prev.payments.filter((p) => !(p.customerId === customerId && p.month === month)),
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast('Marked unpaid');
+    },
+    [showToast]
+  );
+
+  const markBillSent = useCallback((customerId: string, month: string) => {
+    const key = `${month}_${customerId}`;
+    setData((prev) => ({
+      ...prev,
+      billSent: {
+        ...(prev.billSent || {}),
+        [key]: { sent: true, sentAt: nowTimeLabel() }
+      },
+      lastUpdatedAt: new Date().toISOString()
+    }));
+  }, []);
 
   // ==================== COMMIT AI DRAFT ====================
   const commitAIDraft = useCallback(
@@ -764,18 +1031,23 @@ export function useFarmStore() {
                 diffs.push(`${c.name}: ${cur}L → ${target}L`);
               }
             } else if (act.type === 'yield_set' && act.qty !== undefined) {
-              const sid: ShedId = act.shedId === 'shed2' ? 'shed2' : 'shed1';
               if (!(activeDate in snapYields)) snapYields[activeDate] = prev.dailyYields[activeDate];
+              const curYield = getSessionMilkYield(prev, activeDate, sess);
               const base = nextYields[activeDate] ?? {
                 shed1: { morning: 35.5, evening: 25.0 },
-                shed2: { morning: 26.0, evening: 19.0 }
+                shed2: { morning: 26.0, evening: 19.0 },
+                buffalo: { morning: 46.0, evening: 33.0 },
+                cow: { morning: 15.5, evening: 11.0 }
               };
+              const buffBase = base.buffalo ?? { morning: curYield.buffalo, evening: curYield.buffalo };
+              const cowBase = base.cow ?? { morning: curYield.cow, evening: curYield.cow };
               nextYields[activeDate] = {
-                shed1: { ...base.shed1 },
-                shed2: { ...base.shed2 },
-                [sid]: { ...base[sid], [sess]: act.qty }
+                ...base,
+                shed1: { ...base.shed1, [sess]: act.qty },
+                buffalo: { ...buffBase, [sess]: act.qty },
+                cow: { ...cowBase }
               };
-              diffs.push(`${getShedName(prev, sid)} yield → ${act.qty} L`);
+              diffs.push(`Milk yield (${sess}) → ${act.qty} L`);
             } else if (act.type === 'vaccine_log' && act.animalId) {
               const a = nextHerd.find((x) => x.id === act.animalId);
               if (a) {
@@ -835,17 +1107,16 @@ export function useFarmStore() {
               }
             } else if (act.type === 'expense_add' && act.amount) {
               const expId = `exp-ai-${Date.now()}-${Math.floor(Math.random() * 999)}`;
-              const sid: ExpenseShed = act.shedId || (shedFilter === 'all' ? 'shed1' : shedFilter);
               nextExpenses.unshift({
                 id: expId,
                 date: activeDate,
-                shedId: sid,
-                category: act.category || 'Feed (దాణా)',
+                shedId: 'shed1',
+                category: act.category || 'Feed',
                 amount: Math.round(act.amount),
                 note: act.note || draft.utterance
               });
               addedExpIds.push(expId);
-              diffs.push(`${act.category || 'Expense'} (${getShedName(prev, sid)}): +₹${Math.round(act.amount)}`);
+              diffs.push(`${act.category || 'Expense'}: −₹${Math.round(act.amount)}`);
             }
           }
 
@@ -865,7 +1136,7 @@ export function useFarmStore() {
             entry: {
               source: draft.source,
               engineUsed: draft.engineLabel,
-              shedContext: shedFilter,
+              shedContext: 'all',
               utterance: draft.utterance,
               summary: `Saved ${enabled.length} AI update${enabled.length > 1 ? 's' : ''}`,
               diff: diffs.join(' · '),
@@ -881,7 +1152,7 @@ export function useFarmStore() {
         `Saved ${enabled.length} AI update${enabled.length > 1 ? 's' : ''} ✓`
       );
     },
-    [activeDate, activeSession, mutateWithAudit, shedFilter]
+    [activeDate, activeSession, mutateWithAudit]
   );
 
   // ==================== PERSISTENT UNDO ====================
@@ -923,6 +1194,14 @@ export function useFarmStore() {
           ? prev.expenses.filter((e) => !snap.expensesAddedIds!.includes(e.id))
           : prev.expenses;
 
+        const nextIncomes = snap?.incomesAddedIds?.length
+          ? (prev.extraIncomes || []).filter((i) => !snap.incomesAddedIds!.includes(i.id))
+          : prev.extraIncomes;
+
+        const nextSheets = snap?.savedSheetsAddedIds?.length
+          ? (prev.savedSheets || []).filter((s) => !snap.savedSheetsAddedIds!.includes(s.id))
+          : prev.savedSheets;
+
         const nextPayments = snap?.paymentsAddedIds?.length
           ? prev.payments.filter((p) => !snap.paymentsAddedIds!.includes(p.id))
           : prev.payments;
@@ -932,8 +1211,10 @@ export function useFarmStore() {
           deliveryOverrides: nextOverrides,
           dailyYields: nextYields,
           closedSessions: nextClosed,
+          savedSheets: nextSheets,
           herd: nextHerd,
           expenses: nextExpenses,
+          extraIncomes: nextIncomes,
           payments: nextPayments,
           audit: prev.audit.map((a) => (a.id === auditId ? { ...a, undone: true } : a)),
           lastUpdatedAt: new Date().toISOString()
@@ -955,12 +1236,12 @@ export function useFarmStore() {
 
   const resetToDemoData = useCallback(() => {
     setData((prev) => ({ ...createSeedFarmData(), settings: prev.settings }));
-    showToast('Loaded MS Farms 1 & 2 demo data');
+    showToast('Loaded MS Farms demo data');
   }, [showToast]);
 
   const resetToCleanFarm = useCallback(() => {
     setData((prev) => createCleanEmptyFarmData(prev.settings));
-    showToast('Cleared to empty farm — vet medicine kit kept ready!');
+    showToast('Started clean farm — 16 vet medicines kept ready!');
   }, [showToast]);
 
   const importJsonBackup = useCallback(
@@ -999,7 +1280,9 @@ export function useFarmStore() {
     adjustDeliveryQty,
     toggleDeliveryOff,
     restoreDeliveryRegular,
+    setMilkYield,
     setShedYield,
+    closeAndAdvanceSession,
     toggleCloseSession,
     addCustomer,
     updateCustomer,
@@ -1009,11 +1292,17 @@ export function useFarmStore() {
     deleteMedicine,
     upsertMedicinesBatch,
     logBatchSchedule,
+    rescheduleAnimalProtocol,
     logVaccine,
     addAnimal,
     moveAnimalShed,
     addExpense,
+    deleteExpense,
+    addExtraIncome,
+    deleteExtraIncome,
     recordPayment,
+    clearMonthPayments,
+    markBillSent,
     commitAIDraft,
     undoAudit,
     updateSettings,

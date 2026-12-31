@@ -14,18 +14,25 @@ rules_version = '2';
 //               Note: The client writes directly to /users/{userId}/farms/{farmId}
 //               without creating a parent /users/{userId} document.
 //
-// Fields (11 core top-level fields required; 2 optional v2 fields; no extraneous fields allowed):
+// Fields (11 core top-level fields required; optional v2/v3 fields; no extraneous fields allowed):
 //   - schemaVersion: number (optional, 1..100) - Schema migration version
 //   - customers: list (required, max 2000 items) - Customer records (PII)
 //   - deliveryOverrides: map (required, max 5000 keys) - Per-session delivery overrides
 //   - dailyYields: map (required, max 2000 keys) - Daily shed milk yield records
 //   - closedSessions: map (required, max 2000 keys) - Closed morning/evening session flags
+//   - savedSheets: list (optional, max 200 items) - Closed session delivery snapshots
 //   - herd: list (required, max 1000 items) - Cattle, vaccination & optional schedule records
 //   - medicines: list (optional, max 500 items) - Veterinary medicine cabinet inventory
 //   - expenses: list (required, max 5000 items) - Farm expense entries
+//   - extraIncomes: list (optional, max 5000 items) - Non-milk farm income entries
 //   - payments: list (required, max 5000 items) - Customer payment ledger
+//   - billSent: map (optional, max 5000 keys) - Monthly customer bill dispatch status
 //   - audit: list (required, max 200 items) - Undoable activity audit log
 //   - settings: map (required, strict schema) - Farm settings:
+//       - farmName: string (optional, max 80 chars)
+//       - upiId: string (optional, max 100 chars)
+//       - googleSheetUrl: string (optional, empty or http(s) URL, max 512 chars)
+//       - googleSheetLastSync: string (optional, max 60 chars)
 //       - sheds: map (required, keys: 'shed1', 'shed2')
 //           - id: string ('shed1' | 'shed2', immutable identity per key)
 //           - name: string (max 80 chars)
@@ -139,6 +146,10 @@ service cloud.firestore {
           'firebaseConfigJson'
         ]) &&
         settings.keys().hasOnly([
+          'farmName',
+          'upiId',
+          'googleSheetUrl',
+          'googleSheetLastSync',
           'sheds',
           'rates',
           'voiceEngine',
@@ -147,6 +158,16 @@ service cloud.firestore {
           'toggles',
           'firebaseConfigJson'
         ]) &&
+        // Optional v3 farm profile & sync metadata
+        (!('farmName' in settings) || settings.farmName == null ||
+          (settings.farmName is string && settings.farmName.size() <= 80)) &&
+        (!('upiId' in settings) || settings.upiId == null ||
+          (settings.upiId is string && settings.upiId.size() <= 100)) &&
+        (!('googleSheetUrl' in settings) || settings.googleSheetUrl == null ||
+          (settings.googleSheetUrl is string && settings.googleSheetUrl.size() <= 512 &&
+            (settings.googleSheetUrl == '' || isValidUrl(settings.googleSheetUrl)))) &&
+        (!('googleSheetLastSync' in settings) || settings.googleSheetLastSync == null ||
+          (settings.googleSheetLastSync is string && settings.googleSheetLastSync.size() <= 60)) &&
         // Sheds configuration
         settings.sheds is map &&
         settings.sheds.keys().hasAll(['shed1', 'shed2']) &&
@@ -244,9 +265,9 @@ service cloud.firestore {
           'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue', 'vaccinations'
         ]) &&
         item.keys().hasOnly([
-          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'birthDate', 'dailyYieldL',
-          'sparkline', 'calvingStatus', 'nextVaccineName', 'nextVaccineDue',
-          'vaccinations', 'schedules'
+          'id', 'tag', 'name', 'shedId', 'type', 'breed', 'birthDate', 'motherTag',
+          'dailyYieldL', 'sparkline', 'calvingStatus', 'nextVaccineName',
+          'nextVaccineDue', 'vaccinations', 'schedules'
         ]) &&
         item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
         item.tag is string && item.tag.size() >= 1 && item.tag.size() <= 40 &&
@@ -256,6 +277,8 @@ service cloud.firestore {
         item.breed is string && item.breed.size() <= 100 &&
         (!('birthDate' in item) || item.birthDate == null ||
           (item.birthDate is string && item.birthDate.size() <= 20)) &&
+        (!('motherTag' in item) || item.motherTag == null ||
+          (item.motherTag is string && item.motherTag.size() <= 100)) &&
         item.dailyYieldL is number && item.dailyYieldL >= 0 && item.dailyYieldL <= 200 &&
         isValidList(item.sparkline, 31) &&
         item.calvingStatus is string && item.calvingStatus.size() <= 120 &&
@@ -297,14 +320,61 @@ service cloud.firestore {
         item.date is string && item.date.size() <= 20 &&
         item.shedId in ['shed1', 'shed2', 'both'] &&
         item.category in [
+          'Feed',
+          'Fodder',
+          'Medicine & Vet',
+          'Labour',
+          'Power & Water',
+          'Misc',
           'Feed (దాణా)',
           'Green & Dry Fodder',
           'Vet & Vaccines',
-          'Power & Water',
           'Misc & Maintenance'
         ] &&
         item.amount is number && item.amount >= 0 && item.amount <= 10000000 &&
         item.note is string && item.note.size() <= 500;
+    }
+
+    // Validate the head item of extraIncomes array (newest income is prepended at index 0)
+    function isValidIncomeItem(item) {
+      return item is map &&
+        item.keys().hasAll(['id', 'date', 'category', 'amount', 'note']) &&
+        item.keys().hasOnly(['id', 'date', 'category', 'amount', 'note']) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.date is string && item.date.size() <= 20 &&
+        item.category in [
+          'Ghee / Curd',
+          'Manure',
+          'Calf Sale',
+          'Direct Milk Sale',
+          'Other Income'
+        ] &&
+        item.amount is number && item.amount >= 0 && item.amount <= 10000000 &&
+        item.note is string && item.note.size() <= 500;
+    }
+
+    // Validate the head item of savedSheets array (newest closed session sheet at index 0)
+    function isValidSavedSheetItem(item) {
+      return item is map &&
+        item.keys().hasAll([
+          'id', 'date', 'session', 'closedAt', 'yieldBuff', 'yieldCow',
+          'deliveredBuff', 'deliveredCow', 'salesAmount', 'offCount', 'rows'
+        ]) &&
+        item.keys().hasOnly([
+          'id', 'date', 'session', 'closedAt', 'yieldBuff', 'yieldCow',
+          'deliveredBuff', 'deliveredCow', 'salesAmount', 'offCount', 'rows'
+        ]) &&
+        item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
+        item.date is string && item.date.size() <= 20 &&
+        item.session in ['morning', 'evening'] &&
+        item.closedAt is string && item.closedAt.size() <= 60 &&
+        item.yieldBuff is number && item.yieldBuff >= 0 && item.yieldBuff <= 100000 &&
+        item.yieldCow is number && item.yieldCow >= 0 && item.yieldCow <= 100000 &&
+        item.deliveredBuff is number && item.deliveredBuff >= 0 && item.deliveredBuff <= 100000 &&
+        item.deliveredCow is number && item.deliveredCow >= 0 && item.deliveredCow <= 100000 &&
+        item.salesAmount is number && item.salesAmount >= 0 && item.salesAmount <= 10000000 &&
+        item.offCount is number && item.offCount >= 0 && item.offCount <= 2000 &&
+        isValidList(item.rows, 2000);
     }
 
     // Validate the head item of payments array (newest payment is prepended at index 0)
@@ -348,6 +418,8 @@ service cloud.firestore {
             'deliveryOverrides',
             'dailyYields',
             'expensesAddedIds',
+            'incomesAddedIds',
+            'savedSheetsAddedIds',
             'animalPrev',
             'paymentsAddedIds',
             'closedSessions'
@@ -376,10 +448,13 @@ service cloud.firestore {
         'deliveryOverrides',
         'dailyYields',
         'closedSessions',
+        'savedSheets',
         'herd',
         'medicines',
         'expenses',
+        'extraIncomes',
         'payments',
+        'billSent',
         'audit',
         'settings',
         'apiCostToday',
@@ -397,6 +472,10 @@ service cloud.firestore {
         isValidBoundedMap(data.deliveryOverrides, 5000) &&
         isValidBoundedMap(data.dailyYields, 2000) &&
         isValidBoundedMap(data.closedSessions, 2000) &&
+        (!('savedSheets' in data) || data.savedSheets == null || (
+          isValidList(data.savedSheets, 200) &&
+          (data.savedSheets.size() == 0 || isValidSavedSheetItem(data.savedSheets[0]))
+        )) &&
         isValidList(data.herd, 1000) &&
         (data.herd.size() == 0 || isValidAnimalItem(data.herd[0])) &&
         (!('medicines' in data) || (
@@ -405,8 +484,13 @@ service cloud.firestore {
         )) &&
         isValidList(data.expenses, 5000) &&
         (data.expenses.size() == 0 || isValidExpenseItem(data.expenses[0])) &&
+        (!('extraIncomes' in data) || data.extraIncomes == null || (
+          isValidList(data.extraIncomes, 5000) &&
+          (data.extraIncomes.size() == 0 || isValidIncomeItem(data.extraIncomes[0]))
+        )) &&
         isValidList(data.payments, 5000) &&
         (data.payments.size() == 0 || isValidPaymentItem(data.payments[0])) &&
+        (!('billSent' in data) || data.billSent == null || isValidBoundedMap(data.billSent, 5000)) &&
         isValidList(data.audit, 200) &&
         (data.audit.size() == 0 || isValidAuditItem(data.audit[0])) &&
         isValidSettings(data.settings) &&

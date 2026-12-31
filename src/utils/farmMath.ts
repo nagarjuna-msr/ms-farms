@@ -2,7 +2,9 @@ import type {
   Animal,
   AnimalSchedule,
   Customer,
+  Expense,
   FarmData,
+  IncomeEntry,
   MedicineForm,
   SessionType,
   ShedFilter,
@@ -28,14 +30,29 @@ export function formatMonthLabel(monthISO: string): string {
   return new Date(y, m - 1, 1).toLocaleDateString('en-IN', { month: 'long', year: 'numeric' });
 }
 
+export function formatExpenseCategory(cat: string): string {
+  if (cat === 'Feed (దాణా)') return 'Feed';
+  if (cat === 'Green & Dry Fodder') return 'Fodder';
+  if (cat === 'Vet & Vaccines') return 'Medicine & Vet';
+  if (cat === 'Misc & Maintenance') return 'Misc';
+  return cat;
+}
+
+export function downloadCsvFile(filename: string, content: string): void {
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
 // =============================================================================
 // EXACT CALENDAR MONTH MATH & AGE-BASED CALF (<24 MONTHS) DERIVATION
 // =============================================================================
-/**
- * Adds exact calendar months with end-of-month clamping.
- * Example: addMonthsISO('2026-11-15', 3) => '2027-02-15'
- * Example: addMonthsISO('2026-01-31', 1) => '2026-02-28'
- */
 export function addMonthsISO(isoDate: string, months: number): string {
   const [y, m, d] = isoDate.split('-').map(Number);
   if (!y || !m || !d) return isoDate;
@@ -56,10 +73,6 @@ export function monthsBetweenISO(fromISO: string, toISO: string): number {
   return Math.max(0, months);
 }
 
-/**
- * Single source of truth for calf vs adult status.
- * If birthDate is present, derives age (< 24 months = calf). Otherwise falls back to animal.type === 'Calf'.
- */
 export function isCalfOn(animal: Animal, refDate = todayISO()): boolean {
   if (animal.birthDate) {
     return monthsBetweenISO(animal.birthDate, refDate) < 24;
@@ -95,8 +108,8 @@ export function daysDiffISO(fromISO: string, toISO: string): number {
 
 export function formatMedicineForm(form: MedicineForm): string {
   switch (form) {
-    case 'INJ_IM': return 'Injection (IM)';
-    case 'INJ_IV': return 'Injection (IV)';
+    case 'INJ_IM': return 'Injection IM';
+    case 'INJ_IV': return 'Injection IV';
     case 'ORAL_LIQUID': return 'Oral Liquid';
     case 'BOLUS': return 'Bolus / Tablet';
     case 'TOPICAL': return 'Topical / Spray';
@@ -114,7 +127,7 @@ export interface FlattenedScheduleDue {
 
 export function getFlattenedSchedules(
   data: FarmData,
-  shedFilter: ShedFilter,
+  shedFilter: ShedFilter = 'all',
   refDate = todayISO()
 ): FlattenedScheduleDue[] {
   const out: FlattenedScheduleDue[] = [];
@@ -153,7 +166,7 @@ export interface GroupedReminderBatch {
 
 export function getGroupedReminderBatches(
   data: FarmData,
-  shedFilter: ShedFilter,
+  shedFilter: ShedFilter = 'all',
   refDate = todayISO()
 ): GroupedReminderBatch[] {
   const flat = getFlattenedSchedules(data, shedFilter, refDate);
@@ -185,62 +198,24 @@ export function getGroupedReminderBatches(
   return Array.from(map.values()).sort((a, b) => a.daysDiff - b.daysDiff);
 }
 
-// RFC 5545 .ics Calendar Generator (12h prior alarm + stable UID to prevent duplicate events)
-export function buildIcsForBatches(batches: GroupedReminderBatch[], data: FarmData): string {
-  const lines = [
-    'BEGIN:VCALENDAR',
-    'VERSION:2.0',
-    'PRODID:-//MS Farms//Dairy Ledger Reminders//EN',
-    'CALSCALE:GREGORIAN'
-  ];
-
-  for (const b of batches) {
-    const dt = b.dueDate.replace(/-/g, '');
-    const tags = b.items.map((x) => `${x.animal.tag} (${x.animal.name})`).join(', ');
-    const med = b.medicineId ? data.medicines.find((m) => m.id === b.medicineId) : undefined;
-    const doseNote = med
-      ? `Medicine: ${med.name} (${formatMedicineForm(med.form)}) | Adult: ${med.adultDose} | Calf: ${med.calfDose}`
-      : 'Check MS Farms Medicine Kit for exact dose.';
-    const uid = `msfarms-${b.protocol.toLowerCase().replace(/\W+/g, '')}-${dt}@msfarms.app`;
-
-    lines.push(
-      'BEGIN:VEVENT',
-      `UID:${uid}`,
-      `DTSTART;VALUE=DATE:${dt}`,
-      `SUMMARY:MS Farms — ${b.protocol} (${b.items.length} cattle)`,
-      `DESCRIPTION:${b.protocol} due for ${tags}. ${doseNote}`,
-      'BEGIN:VALARM',
-      'ACTION:DISPLAY',
-      `DESCRIPTION:MS Farms Reminder: ${b.protocol} due tomorrow!`,
-      'TRIGGER:-PT12H',
-      'END:VALARM',
-      'END:VEVENT'
-    );
-  }
-
-  lines.push('END:VCALENDAR');
-  return lines.join('\r\n');
-}
-
 export function buildBatchReminderWhatsAppText(batch: GroupedReminderBatch, data: FarmData): string {
+  const farmName = data.settings.farmName || 'MS Farms';
   const tags = batch.items.map((x) => `${x.animal.tag} ${x.animal.name}`).join(', ');
   const med = batch.medicineId ? data.medicines.find((m) => m.id === batch.medicineId) : undefined;
   return [
-    `*MS FARMS — Health Reminder*`,
+    `*${farmName} — Health Reminder*`,
     `Protocol: *${batch.protocol}*`,
     `Due Date: ${formatDateShort(batch.dueDate)} (${batch.dueDate})`,
     `Animals (${batch.items.length}): ${tags}`,
     med ? `Medicine: ${med.name} (${formatMedicineForm(med.form)})` : null,
-    med ? `Dose: Adult ${med.adultDose} | Calf ${med.calfDose}` : null,
-    ``,
-    `Open MS Farms app to mark done & auto-schedule next cycle.`
+    med ? `Dose: Adult ${med.adultDose} | Calf ${med.calfDose}` : null
   ]
     .filter(Boolean)
     .join('\n');
 }
 
 // =============================================================================
-// DELIVERIES, BILLING & FARM METRICS
+// DELIVERIES, YIELDS, BALANCE & BILLING
 // =============================================================================
 export function overrideKey(date: string, session: SessionType, customerId: string): string {
   return `${date}_${session}_${customerId}`;
@@ -271,30 +246,51 @@ export function getEffectiveDelivery(
   };
 }
 
+export function getSessionMilkYield(
+  data: FarmData,
+  date: string,
+  session: SessionType
+): { buffalo: number; cow: number; total: number } {
+  const entry = data.dailyYields[date];
+  if (entry?.buffalo && entry?.cow) {
+    const b = entry.buffalo[session];
+    const c = entry.cow[session];
+    return { buffalo: +b.toFixed(1), cow: +c.toFixed(1), total: +(b + c).toFixed(1) };
+  }
+  if (entry) {
+    const sum = entry.shed1[session] + entry.shed2[session];
+    const b = +(sum * 0.74).toFixed(1);
+    const c = +(sum - b).toFixed(1);
+    return { buffalo: b, cow: c, total: +sum.toFixed(1) };
+  }
+  const b = session === 'morning' ? 46.0 : 33.0;
+  const c = session === 'morning' ? 15.5 : 11.0;
+  return { buffalo: b, cow: c, total: +(b + c).toFixed(1) };
+}
+
 export function getShedYieldForSession(
   data: FarmData,
   date: string,
   session: SessionType,
   shedFilter: ShedFilter
 ): number {
+  if (shedFilter === 'all') {
+    return getSessionMilkYield(data, date, session).total;
+  }
   const entry = data.dailyYields[date];
   if (!entry) {
     const s1 = session === 'morning' ? 35.5 : 25.0;
     const s2 = session === 'morning' ? 26.0 : 19.0;
-    if (shedFilter === 'shed1') return s1;
-    if (shedFilter === 'shed2') return s2;
-    return +(s1 + s2).toFixed(1);
+    return shedFilter === 'shed1' ? s1 : s2;
   }
-  if (shedFilter === 'shed1') return entry.shed1[session];
-  if (shedFilter === 'shed2') return entry.shed2[session];
-  return +(entry.shed1[session] + entry.shed2[session]).toFixed(1);
+  return entry[shedFilter][session];
 }
 
 export function getSessionStats(
   data: FarmData,
   date: string,
   session: SessionType,
-  shedFilter: ShedFilter
+  shedFilter: ShedFilter = 'all'
 ) {
   const customers = data.customers.filter(
     (c) => c.active && (shedFilter === 'all' || c.shedId === shedFilter)
@@ -353,6 +349,67 @@ export function getSessionStats(
   };
 }
 
+export function getBalanceSummary(
+  data: FarmData,
+  dateFilter: 'ALL' | string,
+  activeDate: string,
+  activeSession: SessionType
+): {
+  milkSales: number;
+  extraIncome: number;
+  totalIncome: number;
+  totalExpense: number;
+  net: number;
+  expByCat: Record<string, number>;
+  expenses: Expense[];
+  incomes: IncomeEntry[];
+} {
+  const saved = data.savedSheets || [];
+  const live = getSessionStats(data, activeDate, activeSession, 'all');
+  const activeClosed = data.closedSessions[activeDate]?.[activeSession] ?? false;
+
+  let milkSales = 0;
+  if (dateFilter === 'ALL') {
+    milkSales = saved.reduce((s, sh) => s + sh.salesAmount, 0) + (activeClosed ? 0 : live.revenue);
+  } else {
+    const savedForDate = saved.filter((sh) => sh.date === dateFilter);
+    milkSales = savedForDate.reduce((s, sh) => s + sh.salesAmount, 0);
+    if (dateFilter === activeDate && !activeClosed) {
+      milkSales += live.revenue;
+    } else if (savedForDate.length === 0 && dateFilter === activeDate) {
+      milkSales = live.revenue;
+    }
+  }
+
+  const incomes = (data.extraIncomes || []).filter((i) =>
+    dateFilter === 'ALL' ? true : i.date === dateFilter
+  );
+  const expenses = data.expenses.filter((e) =>
+    dateFilter === 'ALL' ? true : e.date === dateFilter
+  );
+
+  const extraIncome = incomes.reduce((s, i) => s + i.amount, 0);
+  let totalExpense = 0;
+  const expByCat: Record<string, number> = {};
+  for (const e of expenses) {
+    totalExpense += e.amount;
+    const cat = formatExpenseCategory(e.category);
+    expByCat[cat] = (expByCat[cat] || 0) + e.amount;
+  }
+
+  const totalIncome = milkSales + extraIncome;
+  return {
+    milkSales,
+    extraIncome,
+    totalIncome,
+    totalExpense,
+    net: totalIncome - totalExpense,
+    expByCat,
+    expenses,
+    incomes
+  };
+}
+
 export function getDaysInMonth(monthISO: string): string[] {
   const [y, m] = monthISO.split('-').map(Number);
   const totalDays = new Date(y, m, 0).getDate();
@@ -387,6 +444,7 @@ export function getCustomerMonthlyBill(data: FarmData, customer: Customer, month
     .filter((p) => p.customerId === customer.id && p.month === monthISO)
     .reduce((sum, p) => sum + p.amount, 0);
   const balanceDue = Math.max(0, totalAmount - paidAmount);
+  const sentInfo = data.billSent?.[`${monthISO}_${customer.id}`];
 
   return {
     daysCount: days.length,
@@ -397,11 +455,13 @@ export function getCustomerMonthlyBill(data: FarmData, customer: Customer, month
     totalAmount,
     paidAmount,
     balanceDue,
-    paidPct: totalAmount > 0 ? Math.min(100, Math.round((paidAmount / totalAmount) * 100)) : 100
+    paidPct: totalAmount > 0 ? Math.min(100, Math.round((paidAmount / totalAmount) * 100)) : 100,
+    sent: Boolean(sentInfo?.sent),
+    sentAt: sentInfo?.sentAt || ''
   };
 }
 
-export function getMonthlyFinances(data: FarmData, monthISO: string, shedFilter: ShedFilter) {
+export function getMonthlyFinances(data: FarmData, monthISO: string, shedFilter: ShedFilter = 'all') {
   const customers = data.customers.filter(
     (c) => c.active && (shedFilter === 'all' || c.shedId === shedFilter)
   );
@@ -419,6 +479,9 @@ export function getMonthlyFinances(data: FarmData, monthISO: string, shedFilter:
     totalLiters += bill.totalLiters;
   }
 
+  const monthExtraIncomes = (data.extraIncomes || []).filter((i) => i.date.startsWith(monthISO));
+  const extraIncomeTotal = monthExtraIncomes.reduce((s, i) => s + i.amount, 0);
+
   const monthExpenses = data.expenses.filter((e) => {
     if (!e.date.startsWith(monthISO)) return false;
     if (shedFilter === 'all') return true;
@@ -433,12 +496,14 @@ export function getMonthlyFinances(data: FarmData, monthISO: string, shedFilter:
   }, 0);
 
   return {
-    totalRevenue,
+    totalRevenue: totalRevenue + extraIncomeTotal,
+    milkRevenue: totalRevenue,
+    extraIncomeTotal,
     totalCollected,
     totalDue,
     totalExpenses,
     totalLiters: +totalLiters.toFixed(1),
-    netProfit: totalRevenue - totalExpenses,
+    netProfit: totalRevenue + extraIncomeTotal - totalExpenses,
     expenses: monthExpenses
   };
 }
@@ -448,7 +513,6 @@ export function getAnimalVaccineStatus(animal: Animal, refDate = todayISO()): {
   daysDiff: number;
   label: string;
 } {
-  // Check earliest schedule if present, else fallback to nextVaccineDue
   let earliestDue = animal.nextVaccineDue;
   if (animal.schedules && animal.schedules.length > 0) {
     const sorted = [...animal.schedules].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
@@ -459,13 +523,13 @@ export function getAnimalVaccineStatus(animal: Animal, refDate = todayISO()): {
   if (daysDiff < 0) {
     return { status: 'overdue', daysDiff, label: `Overdue · ${Math.abs(daysDiff)}d` };
   }
-  if (daysDiff <= 14) {
+  if (daysDiff <= 7) {
     return { status: 'due', daysDiff, label: daysDiff === 0 ? 'Due Today' : `Due in ${daysDiff}d` };
   }
   return { status: 'clear', daysDiff, label: `Clear · ${daysDiff}d` };
 }
 
-export function getHerdVaccineSummary(data: FarmData, shedFilter: ShedFilter) {
+export function getHerdVaccineSummary(data: FarmData, shedFilter: ShedFilter = 'all') {
   const herd = data.herd.filter((a) => shedFilter === 'all' || a.shedId === shedFilter);
   let overdue = 0;
   let due = 0;
@@ -483,22 +547,24 @@ export function buildWhatsAppBillText(
   monthISO: string
 ): string {
   const bill = getCustomerMonthlyBill(data, customer, monthISO);
-  const shedName = data.settings.sheds[customer.shedId]?.name ?? 'MS Farms';
-  const milkLabel = customer.milkType === 'buffalo' ? 'Pure Buffalo Milk' : 'Fresh Cow Milk';
+  const farmName = data.settings.farmName || 'MS Farms';
+  const milkLabel = customer.milkType === 'buffalo' ? 'Buffalo Milk' : 'Cow Milk';
+  const upi = data.settings.upiId?.trim();
 
   return [
-    `*MS FARMS — Monthly Milk Bill*`,
-    `Shed: ${shedName}`,
+    `*${farmName} — Monthly Milk Bill*`,
     `Month: ${formatMonthLabel(monthISO)}`,
     `Customer: ${customer.name} (${customer.lane})`,
     `Milk: ${milkLabel} (₹${bill.rate}/L)`,
+    `Regular: ${customer.morningRegular}L (M) + ${customer.eveningRegular}L (E)`,
     `Total Delivered: ${bill.totalLiters} L (${bill.daysCount} days)`,
     bill.offSessions > 0 ? `Off Sessions Deducted: ${bill.offSessions}` : null,
     `Monthly Total: ${formatINR(bill.totalAmount)}`,
-    `Paid: ${formatINR(bill.paidAmount)}`,
+    bill.paidAmount > 0 ? `Paid: ${formatINR(bill.paidAmount)}` : null,
     `*Balance Due: ${formatINR(bill.balanceDue)}*`,
+    upi ? `UPI / PhonePe: ${upi}` : null,
     ``,
-    `Thank you for trusting MS Farms!`
+    `Thank you! — ${farmName}`
   ]
     .filter((x) => x !== null)
     .join('\n');
@@ -511,8 +577,6 @@ export function buildWhatsAppUrl(phone: string, text: string): string {
   return `https://wa.me/${full}?text=${encodeURIComponent(text)}`;
 }
 
-export function getShedName(data: FarmData, shedId: ShedId | 'both' | 'all'): string {
-  if (shedId === 'all') return 'All Farms';
-  if (shedId === 'both') return 'Both Sheds';
-  return data.settings.sheds[shedId]?.name ?? (shedId === 'shed1' ? 'MS Farms 1' : 'MS Farms 2');
+export function getShedName(data: FarmData, _shedId?: ShedId | 'both' | 'all'): string {
+  return data.settings.farmName || 'MS Farms';
 }

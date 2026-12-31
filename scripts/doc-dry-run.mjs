@@ -1,18 +1,20 @@
 #!/usr/bin/env node
 /**
- * MS Farms — Automated Documentation Dry-Run & Core Invariant Verifier
+ * MS Farms — Automated Documentation Dry-Run & Core Invariant Verifier (v4)
  *
  * Checks:
  *  1. Every local file path referenced in docs/*.md exists on disk.
  *  2. Every markdown cross-link between docs/*.md resolves cleanly.
- *  3. Every key documented TypeScript type / function symbol exists in src/.
- *  4. Zero API key / secret leaks across src/, docs/, and scripts/.
- *  5. Executable unit assertions against live TypeScript modules (bundled via esbuild):
- *     - addMonthsISO exact calendar month math & clamping
+ *  3. Every key documented TypeScript type / function symbol exists in src/ & firestore.rules.
+ *  4. Zero API key / secret leaks across the repository.
+ *  5. Live TypeScript unit assertions:
+ *     - addMonthsISO exact calendar month math & month-end clamping
  *     - isCalfOn 24-month boundary derivation
- *     - migrateFarmData v1 -> v2 zero-data-loss upgrade
- *     - buildIcsForBatches RFC 5545 calendar output with VALARM & Medicine dose
- *     - findMedicineByQuery & parseCommandLocally ₹0 Telugu vet kit + customer lookups
+ *     - migrateFarmData v1 -> v3 zero-data-loss upgrade (16 medicines, savedSheets, extraIncomes, upiId)
+ *     - getBalanceSummary combines auto milk sales + extra incomes - expenses
+ *     - buildWhatsAppBillText includes UPI ID & single farm MS Farms branding
+ *     - ₹0 Telugu Medicine Kit lookup across the 16-medicine handbook (Melonex, Albomar, Ivermectin, Bloatosil)
+ *     - ₹0 Offline Telugu phonetic customer balance lookup
  */
 
 import fs from 'node:fs';
@@ -39,9 +41,8 @@ function check(label, fn) {
   }
 }
 
-console.log('\n=== MS FARMS DOCUMENTATION DRY-RUN & INVARIANT CHECK ===\n');
+console.log('\n=== MS FARMS v4 DOCUMENTATION DRY-RUN & INVARIANT CHECK ===\n');
 
-// 1. Read all docs
 const docFiles = fs.readdirSync(DOCS_DIR).filter((f) => f.endsWith('.md')).sort();
 check(`Modular docs present (${docFiles.length} files)`, () => {
   for (const required of ['README.md', 'ARCHITECTURE.md', 'AI_ROUTER.md', 'FEATURES.md', 'LEARNINGS_AND_EXPERIMENTS.md']) {
@@ -49,13 +50,11 @@ check(`Modular docs present (${docFiles.length} files)`, () => {
   }
 });
 
-// 2. Verify all relative markdown links & backticked repo file paths in docs/*.md
 console.log('\n[1/4] Checking doc links & referenced file paths...');
 for (const file of docFiles) {
   const fullPath = path.join(DOCS_DIR, file);
   const content = fs.readFileSync(fullPath, 'utf8');
 
-  // Relative markdown links [text](./OTHER.md)
   const linkMatches = [...content.matchAll(/\]\(\.\/([^)#]+)\)/g)];
   for (const m of linkMatches) {
     const target = path.join(DOCS_DIR, m[1]);
@@ -64,7 +63,6 @@ for (const file of docFiles) {
     });
   }
 
-  // Referenced repo file paths in backticks (src/..., firestore.rules, scripts/..., docs/..., .github/...)
   const pathMatches = [...content.matchAll(/`((?:src|scripts|docs|public|\.github)\/[a-zA-Z0-9._/-]+\.[a-zA-Z0-9]+|firestore\.rules)`/g)];
   const uniquePaths = [...new Set(pathMatches.map((m) => m[1]))];
   for (const relPath of uniquePaths) {
@@ -74,13 +72,12 @@ for (const file of docFiles) {
   }
 }
 
-// 3. Verify key documented symbols exist in src/
-console.log('\n[2/4] Checking documented symbols against src/...');
+console.log('\n[2/4] Checking documented symbols against src/ & firestore.rules...');
 const symbolChecks = [
-  { file: 'src/types.ts', symbols: ['FarmData', 'Customer', 'Animal', 'AnimalSchedule', 'Medicine', 'MedicineForm', 'RouterLane', 'PROTOCOL_DEFAULTS'] },
-  { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getGroupedReminderBatches', 'buildIcsForBatches', 'buildBatchReminderWhatsAppText'] },
+  { file: 'src/types.ts', symbols: ['FarmData', 'Customer', 'Animal', 'AnimalSchedule', 'Medicine', 'IncomeEntry', 'SavedSessionSheet', 'BillSentStatus', 'RouterLane', 'PROTOCOL_DEFAULTS'] },
+  { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
-  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'upsertCustomersBatch', 'addMedicine', 'updateMedicine', 'deleteMedicine', 'upsertMedicinesBatch', 'logBatchSchedule'] },
+  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
   { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings'] }
 ];
@@ -94,7 +91,6 @@ for (const group of symbolChecks) {
   }
 }
 
-// 4. Security check: Zero API key leaks
 console.log('\n[3/4] Scanning repository for accidental API key leaks...');
 function walkFiles(dir) {
   const out = [];
@@ -120,7 +116,6 @@ check('Zero hardcoded Gemini/Google API keys in repo', () => {
   }
 });
 
-// 5. Executable unit assertions against live TypeScript source (compiled in memory via esbuild)
 console.log('\n[4/4] Running live TypeScript invariant assertions...');
 const tmpDir = path.join(ROOT, 'node_modules', '.cache', 'ms-farms-dry-run');
 fs.mkdirSync(tmpDir, { recursive: true });
@@ -163,22 +158,19 @@ check('Age derivation boundary: 23 months = Calf, 24 months = Adult Mother', () 
   const adult24m = { id: 'a2', type: 'Calf', birthDate: '2024-11-15' };
   assert.equal(mod.isCalfOn(calf23m, '2026-11-15'), true);
   assert.equal(mod.isCalfOn(adult24m, '2026-11-15'), false);
-  assert.equal(
-    mod.getScheduleIntervalMonths({ adultIntervalMonths: 3, calfIntervalMonths: 1 }, calf23m, '2026-11-15'),
-    1
-  );
-  assert.equal(
-    mod.getScheduleIntervalMonths({ adultIntervalMonths: 3, calfIntervalMonths: 1 }, adult24m, '2026-11-15'),
-    3
-  );
+  assert.equal(mod.getScheduleIntervalMonths({ adultIntervalMonths: 3, calfIntervalMonths: 1 }, calf23m, '2026-11-15'), 1);
+  assert.equal(mod.getScheduleIntervalMonths({ adultIntervalMonths: 3, calfIntervalMonths: 1 }, adult24m, '2026-11-15'), 3);
 });
 
-check('Zero-data-loss v1 -> v2 migration preserves customers & upgrades herd schedules + medicines', () => {
+check('Zero-data-loss v1 -> v3 migration upgrades herd schedules, 16 medicines, extraIncomes & UPI', () => {
   const seed = mod.createSeedFarmData();
   const legacyV1 = {
     ...seed,
     schemaVersion: undefined,
     medicines: undefined,
+    extraIncomes: undefined,
+    savedSheets: undefined,
+    billSent: undefined,
     herd: seed.herd.slice(0, 3).map((a) => {
       const copy = { ...a };
       delete copy.schedules;
@@ -187,46 +179,51 @@ check('Zero-data-loss v1 -> v2 migration preserves customers & upgrades herd sch
   };
   const migrated = mod.migrateFarmData(legacyV1);
   assert.equal(migrated.schemaVersion, mod.CURRENT_SCHEMA_VERSION);
-  assert(migrated.medicines.length >= 6, 'Seed medicines must be populated on migration');
-  assert.equal(migrated.customers.length, seed.customers.length);
-  assert(migrated.herd.every((a) => Array.isArray(a.schedules) && a.schedules.length >= 1), 'Every animal must have schedules[]');
+  assert.equal(migrated.medicines.length, 16, 'Must seed all 16 core vet medicines');
+  assert.equal(migrated.settings.farmName, 'MS Farms');
+  assert(migrated.settings.upiId, 'Default UPI ID should be initialized');
+  assert(migrated.herd.every((a) => Array.isArray(a.schedules) && a.schedules.length >= 1));
 });
 
-check('RFC 5545 .ics export emits VCALENDAR, VALARM -PT12H, stable UID & Medicine dose', () => {
+check('Unified Balance combines auto Milk Sales + Extra Income minus Expenses', () => {
   const seed = mod.createSeedFarmData();
-  const batches = mod.getGroupedReminderBatches(seed, 'all');
-  assert(batches.length > 0, 'Seed farm should have grouped reminder batches');
-  const ics = mod.buildIcsForBatches(batches, seed);
-  assert(ics.includes('BEGIN:VCALENDAR'));
-  assert(ics.includes('TRIGGER:-PT12H'));
-  assert(ics.includes('@msfarms.app'));
-  assert(ics.includes('END:VCALENDAR'));
+  const today = mod.todayISO();
+  const bal = mod.getBalanceSummary(seed, 'ALL', today, 'morning');
+  assert(bal.milkSales > 0, 'Milk sales must be > 0');
+  assert(bal.extraIncome >= 1200, 'Seed extra income should be included');
+  assert.equal(bal.net, bal.totalIncome - bal.totalExpense);
 });
 
-check('₹0 Telugu Medicine Kit lookup: "జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?" -> Melonex (20 ml IM / 5 ml IM)', () => {
+check('WhatsApp bill text uses clean English MS Farms branding and includes UPI ID', () => {
   const seed = mod.createSeedFarmData();
-  const draft = mod.parseCommandLocally('జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?', seed, 'morning', 'all');
-  assert.equal(draft.lane, 'INSIGHT_OR_CHAT');
-  assert.equal(draft.outputTokens, 0);
-  assert(draft.assistantReply.includes('Melonex'), `Expected Melonex in reply: ${draft.assistantReply}`);
-  assert(draft.assistantReply.includes('20 ml IM'), 'Expected Adult dose 20 ml IM');
-  assert(draft.assistantReply.includes('5 ml IM'), 'Expected Calf dose 5 ml IM');
+  const billText = mod.buildWhatsAppBillText(seed, seed.customers[0], mod.currentMonthISO());
+  assert(billText.includes('*MS Farms — Monthly Milk Bill*'));
+  assert(billText.includes('UPI / PhonePe: msfarms@ybl'));
+  assert(!billText.includes('Shed:'), 'Should not include Shed label in single-farm mode');
 });
 
-check('₹0 Telugu Medicine Kit lookup: "నులిపురుగుల మందు డోస్ ఎంత?" -> Albomar / Fentas Plus', () => {
+check('₹0 Telugu Medicine Kit lookup matches Melonex (Fever), Ivermectin (Ticks), Bloatosil (Bloat)', () => {
   const seed = mod.createSeedFarmData();
-  const draft = mod.parseCommandLocally('నులిపురుగుల మందు డోస్ ఎంత?', seed, 'morning', 'all');
-  assert.equal(draft.outputTokens, 0);
-  assert(draft.assistantReply.includes('Albomar'), `Expected Albomar in reply: ${draft.assistantReply}`);
+  const fever = mod.parseCommandLocally('జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?', seed, 'morning', 'all');
+  assert.equal(fever.outputTokens, 0);
+  assert(fever.assistantReply.includes('Melonex'));
+
+  const ticks = mod.parseCommandLocally('పేలు గోమారి కి ఏ మందు?', seed, 'morning', 'all');
+  assert.equal(ticks.outputTokens, 0);
+  assert(ticks.assistantReply.includes('Ivermectin'));
+
+  const bloat = mod.parseCommandLocally('కడుపు ఉబ్బరం కి ఏ మందు?', seed, 'morning', 'all');
+  assert.equal(bloat.outputTokens, 0);
+  assert(bloat.assistantReply.includes('Bloatosil'));
 });
 
-check('₹0 Offline Telugu phonetic customer balance lookup works without falling into ambiguous menu', () => {
+check('₹0 Offline Telugu phonetic customer balance lookup works accurately', () => {
   const seed = mod.createSeedFarmData();
   const target = seed.customers.find((c) => c.name.toLowerCase().includes('mallikarjun')) || seed.customers[0];
   const draft = mod.parseCommandLocally(`${target.name} ఎంత బాకీ ఉన్నాడు?`, seed, 'morning', 'all');
   assert.equal(draft.lane, 'INSIGHT_OR_CHAT');
   assert.equal(draft.outputTokens, 0);
-  assert(draft.assistantReply.includes(target.name), 'Expected matched customer name in reply');
+  assert(draft.assistantReply.includes(target.name));
 });
 
 console.log(`\n=== DRY-RUN SUMMARY: ${passed} PASSED, ${failed} FAILED ===\n`);

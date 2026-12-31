@@ -20,10 +20,10 @@ export interface Medicine {
   id: string;
   name: string;
   form: MedicineForm;
-  cause: string;      // e.g. "Fever, pain & inflammation"
-  usage: string;      // e.g. "Deep intramuscular injection once daily for 2-3 days"
-  adultDose: string;  // e.g. "20 ml IM"
-  calfDose: string;   // e.g. "5 ml IM"
+  cause: string;      // Clean English symptom / when to use
+  usage: string;      // How to administer
+  adultDose: string;  // Adult buffalo / cow dose
+  calfDose: string;   // Calf (<2 yrs) dose
   notes?: string;
   updatedAt: string;
 }
@@ -36,7 +36,7 @@ export interface ScheduleHistoryItem {
 
 export interface AnimalSchedule {
   id: string;
-  protocol: string;            // e.g. 'Deworming' | 'FMD Booster' | 'HS + BQ' | 'Brucellosis' | custom
+  protocol: string;            // e.g. 'Deworming' | 'FMD Booster' | 'HS + BQ' | 'Brucellosis'
   lastDoneDate?: string;       // YYYY-MM-DD
   nextDueDate: string;         // YYYY-MM-DD
   adultIntervalMonths: number; // e.g. 3 for Deworming, 6 for FMD
@@ -72,6 +72,32 @@ export interface DeliveryOverride {
 export interface DailyShedYield {
   shed1: { morning: number; evening: number };
   shed2: { morning: number; evening: number };
+  buffalo?: { morning: number; evening: number };
+  cow?: { morning: number; evening: number };
+}
+
+export interface SavedSessionRow {
+  customerId: string;
+  name: string;
+  phone: string;
+  milkType: MilkType;
+  qty: number;
+  off: boolean;
+  amount: number;
+}
+
+export interface SavedSessionSheet {
+  id: string;
+  date: string;
+  session: SessionType;
+  closedAt: string;
+  yieldBuff: number;
+  yieldCow: number;
+  deliveredBuff: number;
+  deliveredCow: number;
+  salesAmount: number;
+  offCount: number;
+  rows: SavedSessionRow[];
 }
 
 export interface VaccinationRecord {
@@ -88,28 +114,49 @@ export interface Animal {
   shedId: ShedId;
   type: AnimalType;
   breed: string;
-  birthDate?: string; // YYYY-MM-DD — calves < 24 months automatically use calfIntervalMonths!
+  birthDate?: string;    // YYYY-MM-DD — calves < 24 months automatically use calfIntervalMonths
+  motherTag?: string;    // Optional mother label for calves, e.g. "Ganga (MS-01)"
   dailyYieldL: number;
   sparkline: number[];
   calvingStatus: string;
-  nextVaccineName: string; // synced to earliest upcoming schedule for quick cards
+  nextVaccineName: string; // synced to earliest upcoming schedule
   nextVaccineDue: string;  // YYYY-MM-DD synced to earliest upcoming schedule
   vaccinations: VaccinationRecord[];
   schedules: AnimalSchedule[];
 }
 
 export type ExpenseCategory =
+  | 'Feed'
+  | 'Fodder'
+  | 'Medicine & Vet'
+  | 'Labour'
+  | 'Power & Water'
+  | 'Misc'
   | 'Feed (దాణా)'
   | 'Green & Dry Fodder'
   | 'Vet & Vaccines'
-  | 'Power & Water'
   | 'Misc & Maintenance';
+
+export type IncomeCategory =
+  | 'Ghee / Curd'
+  | 'Manure'
+  | 'Calf Sale'
+  | 'Direct Milk Sale'
+  | 'Other Income';
 
 export interface Expense {
   id: string;
   date: string; // YYYY-MM-DD
   shedId: ExpenseShed;
   category: ExpenseCategory;
+  amount: number;
+  note: string;
+}
+
+export interface IncomeEntry {
+  id: string;
+  date: string; // YYYY-MM-DD
+  category: IncomeCategory;
   amount: number;
   note: string;
 }
@@ -122,6 +169,11 @@ export interface Payment {
   date: string;
   method: 'Cash' | 'UPI' | 'Other';
   note?: string;
+}
+
+export interface BillSentStatus {
+  sent: boolean;
+  sentAt?: string;
 }
 
 export interface AuditEntry {
@@ -139,6 +191,8 @@ export interface AuditEntry {
     deliveryOverrides?: Record<string, DeliveryOverride | undefined>;
     dailyYields?: Record<string, DailyShedYield | undefined>;
     expensesAddedIds?: string[];
+    incomesAddedIds?: string[];
+    savedSheetsAddedIds?: string[];
     animalPrev?: Animal[];
     paymentsAddedIds?: string[];
     closedSessions?: Record<string, { morning: boolean; evening: boolean }>;
@@ -146,6 +200,10 @@ export interface AuditEntry {
 }
 
 export interface FarmSettings {
+  farmName?: string;
+  upiId?: string;
+  googleSheetUrl?: string;
+  googleSheetLastSync?: string;
   sheds: Record<ShedId, ShedInfo>;
   rates: {
     buffalo: number;
@@ -170,10 +228,13 @@ export interface FarmData {
   deliveryOverrides: Record<string, DeliveryOverride>;
   dailyYields: Record<string, DailyShedYield>;
   closedSessions: Record<string, { morning: boolean; evening: boolean }>;
+  savedSheets?: SavedSessionSheet[];
   herd: Animal[];
   medicines: Medicine[];
   expenses: Expense[];
+  extraIncomes?: IncomeEntry[];
   payments: Payment[];
+  billSent?: Record<string, BillSentStatus>;
   audit: AuditEntry[];
   settings: FarmSettings;
   apiCostToday: number;

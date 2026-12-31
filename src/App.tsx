@@ -1,6 +1,7 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   Check,
+  FileSpreadsheet,
   History,
   Home,
   IndianRupee,
@@ -8,25 +9,26 @@ import {
   Milk,
   Moon,
   Settings,
-  Sun,
-  Warehouse
+  Sun
 } from 'lucide-react';
-import type { ShedFilter, ShedId, TabId } from './types';
+import type { TabId } from './types';
 import { useFarmStore } from './store/useFarmStore';
 import { TodayView } from './components/TodayView';
 import { DeliveriesView } from './components/DeliveriesView';
 import { HerdView, type HerdSubTab } from './components/HerdView';
-import { MoneyView } from './components/MoneyView';
+import { MoneyView, type MoneySubTab } from './components/MoneyView';
 import { AISheet } from './components/AISheet';
 import { SettingsAuditSheet } from './components/SettingsAuditSheet';
 import { YieldLogModal } from './components/YieldLogModal';
-import { getGroupedReminderBatches } from './utils/farmMath';
-import { todayISO } from './data/seed';
+import { PasteImportSheet, type ImportEntityKind } from './components/PasteImportSheet';
+import { formatDateShort } from './utils/farmMath';
 
 export default function App() {
   const store = useFarmStore();
   const [tab, setTab] = useState<TabId>('today');
   const [herdInitialSubTab, setHerdInitialSubTab] = useState<HerdSubTab | undefined>(undefined);
+  const [moneyInitialSubTab, setMoneyInitialSubTab] = useState<MoneySubTab | undefined>(undefined);
+
   const [aiSheet, setAiSheet] = useState<{ open: boolean; mode: 'voice' | 'text' | 'camera' }>({
     open: false,
     mode: 'voice'
@@ -35,31 +37,14 @@ export default function App() {
     open: false,
     tab: 'settings'
   });
-  const [yieldModal, setYieldModal] = useState<{ open: boolean; shedId: ShedId }>({
+  const [yieldModalOpen, setYieldModalOpen] = useState(false);
+  const [sheetModal, setSheetModal] = useState<{ open: boolean; kind: ImportEntityKind }>({
     open: false,
-    shedId: 'shed1'
+    kind: 'customers'
   });
 
-  // Once-per-day browser notification if permission is granted and health schedules are overdue or due today
-  useEffect(() => {
-    if (typeof Notification === 'undefined' || Notification.permission !== 'granted') return;
-    const today = todayISO();
-    const key = `ms_farms_notified_${today}`;
-    if (localStorage.getItem(key)) return;
-    const dueNow = getGroupedReminderBatches(store.data, 'all', today).filter((b) => b.daysDiff <= 0);
-    if (dueNow.length > 0) {
-      localStorage.setItem(key, '1');
-      try {
-        new Notification('MS Farms Health Reminder', {
-          body: `${dueNow[0].protocol} due for ${dueNow[0].items.length} cattle${dueNow.length > 1 ? ` (+${dueNow.length - 1} more)` : ''}.`
-        });
-      } catch {
-        // ignore notification errors on restricted mobile webviews
-      }
-    }
-  }, [store.data]);
-
   const isMorning = store.activeSession === 'morning';
+  const farmName = store.data.settings.farmName || 'MS Farms';
 
   return (
     <div className="min-h-screen flex justify-center" style={{ background: 'var(--canvas)' }}>
@@ -68,66 +53,61 @@ export default function App() {
         className="w-full max-w-[460px] min-h-screen flex flex-col relative sm:border-x sm:border-[var(--hairline)]"
         style={{ background: 'var(--canvas)' }}
       >
-        {/* Sticky Top Header */}
+        {/* Clean Single-Farm Sticky Top Header */}
         <header
-          className="sticky top-0 z-30 px-4 pt-3 pb-2.5 space-y-2.5 border-b"
+          className="sticky top-0 z-30 px-4 py-3 border-b"
           style={{
-            background: 'rgba(247, 242, 232, 0.9)',
+            background: 'rgba(247, 242, 232, 0.92)',
             backdropFilter: 'blur(16px)',
             WebkitBackdropFilter: 'blur(16px)',
             borderColor: 'rgba(230, 220, 200, 0.85)'
           }}
         >
-          {/* Top Brand + Session + Actions Row */}
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2.5 min-w-0">
               <div
-                className="w-8 h-8 rounded-xl flex items-center justify-center shrink-0"
+                className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0 font-serif-display text-sm font-bold text-[#FFFDF9]"
                 style={{
                   background: 'linear-gradient(145deg, #27382B 0%, #17221A 100%)',
                   boxShadow: '0 2px 6px rgba(30,42,33,0.2)'
                 }}
               >
-                <svg width="17" height="17" viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M12 3C12 3 6.5 9.8 6.5 14.3C6.5 17.4 8.96 20 12 20C15.04 20 17.5 17.4 17.5 14.3C17.5 9.8 12 3 12 3Z"
-                    fill="#FFFDF9"
-                  />
-                  <path
-                    d="M9.5 14.6C9.5 16 10.6 17.2 12 17.2"
-                    stroke="#E5A32B"
-                    strokeWidth="2"
-                    strokeLinecap="round"
-                  />
-                </svg>
+                MS
               </div>
               <div className="leading-tight min-w-0">
                 <div className="font-serif-display text-[17px] font-bold tracking-tight text-[var(--ink)] truncate">
-                  MS Farms
+                  {farmName}
                 </div>
-                <div className="text-[11px] font-medium text-[var(--ink-soft)] truncate">
-                  {store.data.herd.length} Cattle · {store.data.customers.filter((c) => c.active).length} Homes
-                </div>
+                <button
+                  onClick={() => store.setActiveSession(isMorning ? 'evening' : 'morning')}
+                  className="inline-flex items-center gap-1 text-[11px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)]"
+                  title="Tap to switch Morning / Evening"
+                >
+                  {isMorning ? (
+                    <Sun className="w-3 h-3 text-[#D98E12]" />
+                  ) : (
+                    <Moon className="w-3 h-3 text-[var(--buffalo)]" />
+                  )}
+                  <span className="truncate">
+                    {formatDateShort(store.activeDate)} · {isMorning ? 'Morning' : 'Evening'}
+                  </span>
+                </button>
               </div>
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
-                onClick={() => store.setActiveSession(isMorning ? 'evening' : 'morning')}
-                className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-full text-xs font-semibold transition-transform active:scale-95"
+                onClick={() => setSheetModal({ open: true, kind: 'customers' })}
+                className="h-8 px-2.5 rounded-full text-[11px] font-bold inline-flex items-center gap-1 transition-transform active:scale-95"
                 style={{
                   background: 'var(--porcelain)',
                   border: '1px solid var(--hairline)',
-                  boxShadow: '0 1px 3px rgba(60,46,20,0.06)',
-                  color: 'var(--ink)'
+                  color: 'var(--emerald)'
                 }}
+                title="Google Sheet Sync"
               >
-                {isMorning ? (
-                  <Sun className="w-3.5 h-3.5 text-[#D98E12]" />
-                ) : (
-                  <Moon className="w-3.5 h-3.5 text-[var(--buffalo)]" />
-                )}
-                <span>{isMorning ? 'Morning' : 'Evening'}</span>
+                <FileSpreadsheet className="w-3.5 h-3.5" />
+                <span>Sheet</span>
               </button>
 
               <button
@@ -138,7 +118,7 @@ export default function App() {
                   border: '1px solid var(--hairline)',
                   color: 'var(--ink-soft)'
                 }}
-                title="Audit History"
+                title="Activity History & Undo"
               >
                 <History className="w-4 h-4" />
                 {store.data.audit.length > 0 && (
@@ -165,41 +145,6 @@ export default function App() {
               </button>
             </div>
           </div>
-
-          {/* Global Two-Shed Switcher (All | MS Farms 1 | MS Farms 2) */}
-          <div className="ms-well grid grid-cols-3 p-1 rounded-[14px]">
-            {(
-              [
-                { id: 'all', label: 'All Farms' },
-                { id: 'shed1', label: store.data.settings.sheds.shed1.name },
-                { id: 'shed2', label: store.data.settings.sheds.shed2.name }
-              ] as Array<{ id: ShedFilter; label: string }>
-            ).map((item) => {
-              const active = store.shedFilter === item.id;
-              return (
-                <button
-                  key={item.id}
-                  onClick={() => store.setShedFilter(item.id)}
-                  className="py-1.5 px-2 rounded-[11px] text-[11px] font-bold inline-flex items-center justify-center gap-1 transition-all truncate"
-                  style={{
-                    background: active ? 'var(--porcelain)' : 'transparent',
-                    color:
-                      active && item.id === 'shed1'
-                        ? 'var(--shed1)'
-                        : active && item.id === 'shed2'
-                          ? 'var(--shed2)'
-                          : active
-                            ? 'var(--ink)'
-                            : 'var(--ink-soft)',
-                    boxShadow: active ? '0 1px 3px rgba(60,46,20,0.12)' : 'none'
-                  }}
-                >
-                  {item.id !== 'all' && <Warehouse className="w-3 h-3 shrink-0" />}
-                  <span className="truncate">{item.label}</span>
-                </button>
-              );
-            })}
-          </div>
         </header>
 
         {/* Active Screen */}
@@ -210,16 +155,15 @@ export default function App() {
               activeDate={store.activeDate}
               setActiveDate={store.setActiveDate}
               activeSession={store.activeSession}
-              shedFilter={store.shedFilter}
-              setShedFilter={store.setShedFilter}
               onNavigateTab={(t, sub) => {
-                if (t === 'herd' && sub) setHerdInitialSubTab(sub);
+                if (t === 'herd' && sub) setHerdInitialSubTab(sub as HerdSubTab);
+                if (t === 'money' && sub) setMoneyInitialSubTab(sub as MoneySubTab);
                 setTab(t);
               }}
               onOpenAI={(mode) => setAiSheet({ open: true, mode })}
-              onOpenYieldLog={(shedId) => setYieldModal({ open: true, shedId })}
+              onOpenYieldLog={() => setYieldModalOpen(true)}
               onRestoreCustomer={(cid) => store.restoreDeliveryRegular(cid)}
-              onToggleCloseSession={(close) => store.toggleCloseSession(close)}
+              onCloseSession={() => store.closeAndAdvanceSession()}
             />
           )}
 
@@ -228,40 +172,45 @@ export default function App() {
               data={store.data}
               activeDate={store.activeDate}
               activeSession={store.activeSession}
-              shedFilter={store.shedFilter}
               onAdjustQty={(cid, delta) => store.adjustDeliveryQty(cid, delta)}
               onToggleOff={(cid) => store.toggleDeliveryOff(cid)}
               onRestoreRegular={(cid) => store.restoreDeliveryRegular(cid)}
               onAddCustomer={store.addCustomer}
               onUpdateCustomer={store.updateCustomer}
-              onUpsertCustomersBatch={store.upsertCustomersBatch}
+              onOpenSheetSync={() => setSheetModal({ open: true, kind: 'customers' })}
             />
           )}
 
           {tab === 'herd' && (
             <HerdView
               data={store.data}
-              shedFilter={store.shedFilter}
               initialSubTab={herdInitialSubTab}
               onSubTabHandled={() => setHerdInitialSubTab(undefined)}
               onLogVaccine={store.logVaccine}
               onLogBatchSchedule={store.logBatchSchedule}
+              onRescheduleAnimal={store.rescheduleAnimalProtocol}
               onAddAnimal={store.addAnimal}
-              onMoveAnimalShed={store.moveAnimalShed}
               onAddMedicine={store.addMedicine}
               onUpdateMedicine={store.updateMedicine}
               onDeleteMedicine={store.deleteMedicine}
-              onUpsertMedicinesBatch={store.upsertMedicinesBatch}
-              onShowToast={(msg) => store.showToast(msg)}
+              onOpenSheetSync={() => setSheetModal({ open: true, kind: 'medicines' })}
             />
           )}
 
           {tab === 'money' && (
             <MoneyView
               data={store.data}
-              shedFilter={store.shedFilter}
+              activeDate={store.activeDate}
+              activeSession={store.activeSession}
+              initialSubTab={moneyInitialSubTab}
+              onSubTabHandled={() => setMoneyInitialSubTab(undefined)}
               onAddExpense={store.addExpense}
+              onDeleteExpense={store.deleteExpense}
+              onAddExtraIncome={store.addExtraIncome}
+              onDeleteExtraIncome={store.deleteExtraIncome}
               onRecordPayment={store.recordPayment}
+              onClearMonthPayments={store.clearMonthPayments}
+              onMarkBillSent={store.markBillSent}
               onShowToast={(msg) => store.showToast(msg)}
             />
           )}
@@ -296,7 +245,7 @@ export default function App() {
           </div>
         )}
 
-        {/* Fixed Bottom Navigation + Central AI Voice Orb */}
+        {/* Fixed 4-Tab Bottom Navigation + Central AI Voice Orb */}
         <nav
           className="fixed bottom-0 left-1/2 -translate-x-1/2 w-full max-w-[460px] h-[74px] px-2 pb-2 grid grid-cols-[1fr_1fr_76px_1fr_1fr] items-center z-30 border-t"
           style={{
@@ -331,7 +280,7 @@ export default function App() {
                 background: 'radial-gradient(circle at 32% 28%, #F8CB6A 0%, #E5A32B 55%, #C67F10 100%)',
                 boxShadow: 'var(--shadow-orb)'
               }}
-              title="Speak in Telugu, Type, or Scan Bill"
+              title="Speak, Type, or Scan Bill"
             >
               <Mic className="w-6 h-6" strokeWidth={2} />
             </button>
@@ -368,7 +317,7 @@ export default function App() {
           data={store.data}
           activeDate={store.activeDate}
           activeSession={store.activeSession}
-          shedFilter={store.shedFilter}
+          shedFilter="all"
           onClose={() => setAiSheet((s) => ({ ...s, open: false }))}
           onCommit={store.commitAIDraft}
           onAddCustomer={store.addCustomer}
@@ -392,17 +341,31 @@ export default function App() {
           onImportJson={store.importJsonBackup}
           onConnectCloud={store.connectGoogleCloud}
           onDisconnectCloud={store.disconnectGoogleCloud}
+          onOpenSheetSync={() => {
+            setSettingsSheet((s) => ({ ...s, open: false }));
+            setSheetModal({ open: true, kind: 'customers' });
+          }}
           onShowToast={(msg) => store.showToast(msg)}
         />
 
         <YieldLogModal
-          open={yieldModal.open}
-          initialShed={yieldModal.shedId}
+          open={yieldModalOpen}
           data={store.data}
           activeDate={store.activeDate}
           activeSession={store.activeSession}
-          onClose={() => setYieldModal((s) => ({ ...s, open: false }))}
-          onSave={(shedId, liters) => store.setShedYield(shedId, liters)}
+          onClose={() => setYieldModalOpen(false)}
+          onSave={(b, c) => store.setMilkYield(b, c)}
+        />
+
+        <PasteImportSheet
+          open={sheetModal.open}
+          kind={sheetModal.kind}
+          sheetUrl={store.data.settings.googleSheetUrl || ''}
+          lastSync={store.data.settings.googleSheetLastSync || ''}
+          onSaveSheetUrl={(url) => store.updateSettings({ googleSheetUrl: url })}
+          onClose={() => setSheetModal((s) => ({ ...s, open: false }))}
+          onImportCustomers={store.upsertCustomersBatch}
+          onImportMedicines={store.upsertMedicinesBatch}
         />
       </div>
     </div>

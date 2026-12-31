@@ -30,6 +30,7 @@ interface SettingsAuditSheetProps {
   onImportJson: (jsonStr: string) => void;
   onConnectCloud: () => Promise<void>;
   onDisconnectCloud: () => Promise<void>;
+  onOpenSheetSync: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -54,6 +55,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   onImportJson,
   onConnectCloud,
   onDisconnectCloud,
+  onOpenSheetSync,
   onShowToast
 }) => {
   const [tab, setTab] = useState<'settings' | 'audit'>(initialTab);
@@ -108,7 +110,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
 
         <div className="px-4 pb-3 flex items-center justify-between border-b border-[var(--hairline)]">
           <div className="font-serif-display text-[18px] font-bold">
-            {tab === 'settings' ? 'AI, Sheds & Cloud Settings' : 'Audit Log & History'}
+            {tab === 'settings' ? 'Farm, AI & Cloud Settings' : 'Activity History & Undo'}
           </div>
           <button
             onClick={onClose}
@@ -228,35 +230,35 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
             </>
           ) : (
             <>
-              {/* Two-Shed Names */}
+              {/* Farm Name, Billing UPI & Google Sheet Sync */}
               <div className="ms-card p-3.5 space-y-2.5">
-                <div className="text-xs font-bold">Your Two Sheds (Editable Names)</div>
+                <div className="text-xs font-bold">Farm Profile &amp; Billing</div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl p-2.5" style={{ background: 'var(--shed1-wash)' }}>
-                    <div className="text-[10px] font-bold uppercase text-[var(--shed1)]">Shed 1</div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--canvas)' }}>
+                    <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Farm Name</div>
                     <input
-                      value={s.sheds.shed1.name}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          sheds: { ...s.sheds, shed1: { ...s.sheds.shed1, name: e.target.value } }
-                        })
-                      }
+                      value={s.farmName || 'MS Farms'}
+                      onChange={(e) => onUpdateSettings({ farmName: e.target.value })}
                       className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
                     />
                   </div>
-                  <div className="rounded-xl p-2.5" style={{ background: 'var(--shed2-wash)' }}>
-                    <div className="text-[10px] font-bold uppercase text-[var(--shed2)]">Shed 2</div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--emerald-wash)' }}>
+                    <div className="text-[10px] font-bold uppercase text-[var(--emerald)]">WhatsApp UPI ID</div>
                     <input
-                      value={s.sheds.shed2.name}
-                      onChange={(e) =>
-                        onUpdateSettings({
-                          sheds: { ...s.sheds, shed2: { ...s.sheds.shed2, name: e.target.value } }
-                        })
-                      }
+                      value={s.upiId || ''}
+                      onChange={(e) => onUpdateSettings({ upiId: e.target.value })}
+                      placeholder="msfarms@ybl"
                       className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
                     />
                   </div>
                 </div>
+                <button
+                  onClick={onOpenSheetSync}
+                  className="w-full py-2 rounded-xl text-xs font-bold"
+                  style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                >
+                  Open Google Sheet Sync (Customers &amp; Medicines)
+                </button>
               </div>
 
               {/* Voice Engine Customizer */}

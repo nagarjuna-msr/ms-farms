@@ -39,22 +39,24 @@ function makeChipId(): string {
 }
 
 const VALID_CATEGORIES: ExpenseCategory[] = [
-  'Feed (దాణా)',
-  'Green & Dry Fodder',
-  'Vet & Vaccines',
+  'Feed',
+  'Fodder',
+  'Medicine & Vet',
+  'Labour',
   'Power & Water',
-  'Misc & Maintenance'
+  'Misc'
 ];
 
 function normalizeCategory(raw?: string): ExpenseCategory {
-  if (!raw) return 'Feed (దాణా)';
+  if (!raw) return 'Feed';
   const exact = VALID_CATEGORIES.find((c) => c.toLowerCase() === raw.toLowerCase());
   if (exact) return exact;
-  if (/(fodder|grass|straw|గడ్డి)/i.test(raw)) return 'Green & Dry Fodder';
-  if (/(vet|vac|med|doctor|మందు|టీకా)/i.test(raw)) return 'Vet & Vaccines';
+  if (/(fodder|grass|straw|గడ్డి)/i.test(raw)) return 'Fodder';
+  if (/(vet|vac|med|doctor|మందు|టీకా)/i.test(raw)) return 'Medicine & Vet';
+  if (/(labour|worker|కూలీ|లేబర్)/i.test(raw)) return 'Labour';
   if (/(power|elec|water|motor|కరెంట్)/i.test(raw)) return 'Power & Water';
-  if (/(misc|labour|repair|other)/i.test(raw)) return 'Misc & Maintenance';
-  return 'Feed (దాణా)';
+  if (/(misc|repair|other)/i.test(raw)) return 'Misc';
+  return 'Feed';
 }
 
 // =============================================================================
@@ -114,33 +116,60 @@ const SYMPTOM_KEYWORDS: Array<{ queryPattern: RegExp; medPattern: RegExp }> = [
     medPattern: /(fever|pain|inflam|melonex|meloxicam)/i
   },
   {
-    queryPattern: /(నులిపురుగు|పురుగు|డీవార్మింగ్|deworm|worm|albomar|fentas|అల్బోమార్)/i,
-    medPattern: /(deworm|worm|albomar|fentas|albendazole)/i
+    queryPattern: /(నులిపురుగు|పురుగు|డీవార్మింగ్|deworm|worm|albomar|fentas|panacur|అల్బోమార్|ఫెంటాస్)/i,
+    medPattern: /(deworm|worm|albomar|fentas|panacur|albendazole|fenbendazole)/i
+  },
+  {
+    queryPattern: /(పేలు|గోమారి|ticks|lice|mange|ivermectin|neomec|ఐవర్మెక్టిన్)/i,
+    medPattern: /(ticks|lice|mange|ivermectin|neomec)/i
   },
   {
     queryPattern: /(నీరసం|బలహీనత|ఆకలి|మేత తినట్లే|weakness|appetite|vitamin|tonic|tribivet|ట్రిబివెట్)/i,
-    medPattern: /(weak|appetite|vitamin|nerve|tribivet|b-complex)/i
+    medPattern: /(weak|appetite|vitamin|nerve|tribivet|b1)/i
   },
   {
-    queryPattern: /(కాల్షియం|పాల జ్వరం|కూర్చుండిపో|calcium|milk fever|calborol|mifex|కాల్బొరోల్)/i,
-    medPattern: /(calcium|milk fever|calborol|mifex)/i
+    queryPattern: /(కాల్షియం|పాల జ్వరం|కూర్చుండిపో|calcium|milk fever|calborol|mifex|ostovet|కాల్బొరోల్)/i,
+    medPattern: /(calcium|milk fever|calborol|mifex|ostovet)/i
   },
   {
-    queryPattern: /(ఇన్ఫెక్షన్|పొదుగు|mastitis|infection|antibiotic|oxytetracycline|ఆక్సీ)/i,
-    medPattern: /(infect|mastitis|antibiotic|oxytetra)/i
+    queryPattern: /(ఇన్ఫెక్షన్|పొదుగు|mastitis|infection|antibiotic|oxytetracycline|intacef|tilox|ఆక్సీ)/i,
+    medPattern: /(infect|mastitis|antibiotic|oxytetra|intacef|tilox)/i
   },
   {
-    queryPattern: /(కడుపు ఉబ్బరం|ఉబ్బరం|గ్యాస్|bloat|tympany|gas|bloatosil|బ్లోటోసిల్)/i,
-    medPattern: /(bloat|tympany|gas|bloatosil)/i
+    queryPattern: /(కడుపు ఉబ్బరం|ఉబ్బరం|గ్యాస్|bloat|tympany|gas|bloatosil|tympol|బ్లోటోసిల్)/i,
+    medPattern: /(bloat|tympany|gas|bloatosil|tympol)/i
+  },
+  {
+    queryPattern: /(విరేచన|diarrhea|scours|loose motion|ors|sulpha)/i,
+    medPattern: /(scours|diarrhea|ors|sulpha)/i
+  },
+  {
+    queryPattern: /(మాయ|placenta|exapar|utrovet)/i,
+    medPattern: /(placenta|exapar|utrovet)/i
+  },
+  {
+    queryPattern: /(అలెర్జీ|దురద|దద్దుర్లు|allergy|hives|avil|cpm)/i,
+    medPattern: /(allergy|hives|avil|cpm)/i
+  },
+  {
+    queryPattern: /(దగ్గు|జలుబు|న్యుమోనియా|cough|pneumonia|enrofloxacin)/i,
+    medPattern: /(cough|pneumonia|enrofloxacin)/i
+  },
+  {
+    queryPattern: /(పుండ్లు|గాయం|maggot|wound|spray|topicure|d-mag)/i,
+    medPattern: /(wound|maggot|spray|topicure|d-mag)/i
+  },
+  {
+    queryPattern: /(రక్తహీనత|లివర్|liver|anemia|brotone|feritas)/i,
+    medPattern: /(anemia|liver|brotone|feritas)/i
   }
 ];
 
 export function isMedicineLookupIntent(text: string): boolean {
-  // Distinguish medicine consultation ("జ్వరం కి ఏ మందు?", "Melonex dose?") from expense logging ("మందులు ఖర్చు 800")
   if (/(ఖర్చు|expense|బిల్|bill|\d{3,6}\s*(?:రూ|rs|₹)?)/i.test(text) && !/(dose|డోస్|ml|ఎంఎల్|వేయాలి|వాడాలి|ఏ మందు|ఏ ఇంజెక్షన్)/i.test(text)) {
     return false;
   }
-  return /(మందు|ఇంజెక్షన్|డోస్|medicine|injection|dose|ml|జ్వరం|నొప్పి|నీరసం|కడుపు ఉబ్బరం|ఉబ్బరం|కాల్షియం|పొదుగు|నులిపురుగు|fever|bloat|mastitis|calcium|weakness|melonex|albomar|fentas|tribivet|calborol|mifex|oxytetra|bloatosil)/i.test(
+  return /(మందు|ఇంజెక్షన్|డోస్|medicine|injection|dose|ml|జ్వరం|నొప్పి|నీరసం|కడుపు ఉబ్బరం|ఉబ్బరం|కాల్షియం|పొదుగు|నులిపురుగు|పేలు|గోమారి|విరేచన|మాయ|అలెర్జీ|దగ్గు|పుండ్లు|fever|bloat|mastitis|calcium|weakness|ticks|scours|diarrhea|placenta|allergy|cough|wound|liver|melonex|albomar|fentas|ivermectin|tribivet|calborol|mifex|oxytetra|bloatosil|intacef|exapar|avil|enrofloxacin|topicure|brotone)/i.test(
     text
   );
 }
@@ -311,18 +340,14 @@ export function buildLiveFarmSnapshotText(
 }
 
 export function buildStaticTeluguHelpReply(data: FarmData): string {
-  const s1 = data.settings.sheds.shed1.name;
-  const s2 = data.settings.sheds.shed2.name;
-  return `నమస్కారం అండి! నేను మీ **MS Farms** అసిస్టెంట్. నేను ఈ పనులన్నీ మీ కోసం సెకన్లలో చేస్తాను:
+  const farmName = data.settings.farmName || 'MS Farms';
+  return `హలో అండి! నేను మీ **${farmName}** AI అసిస్టెంట్. ఈ పనులన్నీ సెకన్లలో చేస్తాను:
 
-• **రోజువారీ పాలు & డెలివరీ:** "రవి గారికి ఈరోజు పాలు వద్దు", "లక్ష్మి గారికి అర లీటర్ ఎక్స్‌ట్రా"
-• **కస్టమర్ బాకీ & బిల్ వివరాలు:** "మల్లికార్జున ఎంత బాకీ ఉన్నాడు?", "ఎవరి దగ్గర ఎక్కువ బాకీ ఉంది?"
-• **రెండు షెడ్స్ పాల దిగుబడి:** "${s1} ఉదయం పాలు 38.5L", "${s2} సాయంత్రం పాలు 20L"
-• **ఖర్చులు & బిల్ స్కాన్:** "షెడ్ 2 దాణా ఖర్చు 2500" లేదా షాప్ బిల్ ఫోటో తీయండి
-• **మెడిసిన్ కిట్ & డోస్ చెక్:** "జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?", "నులిపురుగుల మందు డోస్ ఎంత?"
-• **పశువుల టీకా & డీవార్మింగ్ రిమైండర్లు:** "14 నంబర్ గేదెకు FMD టీకా", "ఏ గేదెలకు డీవార్మింగ్ డ్యూ ఉంది?"
-
-మీరు ఏదైనా అడిగితే లైవ్ డేటాతో జవాబు చెప్తాను, మార్పు చెప్తే కన్ఫర్మ్ తీసుకునే సేవ్ చేస్తాను!`;
+• **డైలీ డెలివరీ:** "రవి గారికి ఈరోజు పాలు ఆఫ్", "లక్ష్మి గారికి +0.5L ఎక్స్‌ట్రా"
+• **కస్టమర్ బిల్ / బాకీ:** "మల్లికార్జున బిల్ ఎంత?", "ఎవరి దగ్గర పెండింగ్ ఉంది?"
+• **పాలు & ఖర్చులు:** "మార్నింగ్ పాలు 48L", "ఫీడ్ ఖర్చు 2500" లేదా షాప్ బిల్ ఫోటో స్కాన్
+• **మెడిసిన్ డోస్ చెక్ (₹0):** "జ్వరం కి ఏ ఇంజెక్షన్ వేయాలి?", "నులిపురుగుల మందు డోస్ ఎంత?"
+• **పశువుల రిమైండర్:** "14 నంబర్ గేదెకు డీవార్మింగ్ అయింది", "ఏ గేదెలకు డ్యూ ఉంది?"`;
 }
 
 export function answerFarmQuestionLocally(
@@ -1519,11 +1544,12 @@ const ACTION_RESPONSE_SCHEMA = {
           category: {
             type: 'STRING',
             enum: [
-              'Feed (దాణా)',
-              'Green & Dry Fodder',
-              'Vet & Vaccines',
+              'Feed',
+              'Fodder',
+              'Medicine & Vet',
+              'Labour',
               'Power & Water',
-              'Misc & Maintenance'
+              'Misc'
             ]
           },
           amount: { type: 'NUMBER' },

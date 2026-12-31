@@ -1,63 +1,41 @@
 # MS Farms — Product & Engineering Documentation
 
-**MS Farms** is a mobile-first, offline-capable **Progressive Web App (PWA)** built for single-owner Indian dairy farms managing two sheds (**MS Farms 1** & **MS Farms 2**), ~30 cattle (buffaloes, cows, and calves), and ~75 daily home-delivery customers (~100L/day across Morning and Evening sessions).
+**MS Farms** is a mobile-first, offline-capable **Progressive Web App (PWA)** built for single-owner Indian dairy farms managing cattle (buffaloes, cows, calves) and daily home-delivery customers across Morning and Evening sessions.
 
 - **Live PWA URL:** `https://nagarjuna-msr.github.io/ms-farms/`
 - **Repository:** `https://github.com/nagarjuna-msr/ms-farms`
 - **Stack:** Vite 6 · React 19 · TypeScript · Tailwind CSS v4 · `vite-plugin-pwa` · Firebase Auth/Firestore (optional cloud sync) · Gemini Decision-2 + Gemini 3.5 Flash-Lite
-- **UI Language:** Clean English chrome with natural **Telugu Voice & Chat AI**
+- **UI Language:** 100% clean English UI chrome with natural Telugu-English **Voice & Chat AI**
 
 ---
 
 ## Core Design Invariants (Do Not Break)
 
-1. **4-Tab Navigation Ceiling:** Bottom navigation is permanently fixed to **4 tabs + Center AI Voice Orb**: `Today | Deliveries | [AI Orb] | Herd | Money`. New capabilities must live coherently inside existing tabs (e.g., `Herd → Cattle | Reminders | Medicines`) rather than adding top-level tabs.
-2. **Warm Agrarian Modern Aesthetic:**
-   - Canvas `#F7F2E8` (Oat Parchment), Porcelain cards `#FFFDF9`, Forest-Espresso ink `#1E2A21`, Gold accent `#E5A32B`, Emerald `#1F7A52`, Clay `#C0492F`, Hairline `#E6DCC8`.
-   - Fonts: `Fraunces` (display numbers/headings), `Inter` (UI), `Noto Sans Telugu` (Telugu AI & labels).
-   - **Zero emoji in app chrome** — use crisp `lucide-react` icons or custom SVG marks.
-3. **Exception-First Speed:** All 75 customers default to their regular Morning/Evening milk quantities; the owner only logs exceptions (`Off`, `+0.5L`, `-0.5L`) or edits permanent profiles when needed.
-4. **Offline-First & Undo-Safe:** Every state mutation saves immediately to `localStorage` (`ms_farms_pwa_v1`), logs an atomic `AuditEntry` with persistent 1-tap `Undo`, and debounces optional sync to Firebase Firestore.
-5. **Security:** Never hardcode or commit API keys, tokens, or Firebase private credentials into the repository. Users enter their Gemini API key locally in `Settings`.
+1. **4-Tab Navigation Ceiling:** Bottom navigation is fixed to **4 tabs + Center AI Voice Orb**: `Today | Deliveries | [AI Orb] | Herd | Money`.
+2. **Single Farm Clarity (`MS Farms`):** No multi-shed switcher clutter in the header or cards — clean single-farm view with `MS Farms` branding, quick Morning/Evening switch, `Sheet` sync, `History` (Undo), and `Settings`.
+3. **100% Clean English Chrome:** All buttons, cards, balance labels, medicine causes, and WhatsApp bills stay in crisp English. Natural spoken Telugu is reserved exclusively for Voice/Chat AI.
+4. **Zero Hidden Gestures:** Flat 1-tap Cattle cards (no 3D flip), compact 1-glance `Today` layout, `Quick Close` alongside Slide-to-Close, and 1-tap `Reschedule` / `Done` actions.
+5. **Warm Agrarian Modern Aesthetic:** Oat Parchment `#F7F2E8`, Porcelain `#FFFDF9`, Forest-Espresso `#1E2A21`, Gold `#E5A32B`, Emerald `#1F7A52`, Clay `#C0492F`, Hairline `#E6DCC8`, Fraunces + Inter + Noto Sans Telugu, zero emoji in chrome.
+6. **Security:** Never commit or hardcode API keys or tokens into the repo.
 
 ---
 
 ## Modular Documentation Index
 
-Read only the module you need — each document owns one bounded area of the system:
-
 | Module | What It Covers |
 | :--- | :--- |
-| [ARCHITECTURE.md](./ARCHITECTURE.md) | `FarmData` v2 schema, `v1 → v2` migration, exact calendar month math, age-based calf logic, store actions, and `firestore.rules` |
-| [AI_ROUTER.md](./AI_ROUTER.md) | 4-Lane Cognitive Router (`gemini-decision-2` + `gemini-3.5-flash-lite`), ₹0 Medicine & Telugu lookups, cost math, and voice pipeline |
-| [FEATURES.md](./FEATURES.md) | Screen-by-screen guide: Two Sheds, Customer Directory, Herd/Reminders/Medicines, Google Sheets Paste Import, Billing, Audit |
-| [LEARNINGS_AND_EXPERIMENTS.md](./LEARNINGS_AND_EXPERIMENTS.md) | Verified API benchmarks, root-cause bug postmortems, mobile voice fixes, and architectural rules learned from live testing |
+| [ARCHITECTURE.md](./ARCHITECTURE.md) | `FarmData` v3 schema, migration, calendar month & calf age math, store actions, and `firestore.rules` |
+| [AI_ROUTER.md](./AI_ROUTER.md) | 4-Lane Cognitive Router (`gemini-decision-2` + `gemini-3.5-flash-lite`), ₹0 16-Medicine & Telugu lookups, cost math, voice pipeline |
+| [FEATURES.md](./FEATURES.md) | Screen-by-screen guide: Today, Deliveries & Edit Drawer, Flat Herd/Reschedule/16 Meds/Calculator/Calving, Money (Balance/Bills Queue/Sheets) |
+| [LEARNINGS_AND_EXPERIMENTS.md](./LEARNINGS_AND_EXPERIMENTS.md) | Live API benchmarks, bug postmortems, mobile voice fixes, and v3 → v4 UX simplification learnings |
 
 ---
 
 ## Developer Commands
 
 ```bash
-# Install dependencies
 npm install
-
-# Run local dev server
 npm run dev
-
-# Production type-check + PWA build (GitHub Pages base path)
 VITE_BASE_PATH=/ms-farms/ npm run build
-
-# Run Documentation Dry-Run + Core Math & AI Unit Assertions
-node scripts/doc-dry-run.mjs
+npm run verify:docs
 ```
-
----
-
-## How to Extend Safely
-
-When adding a new feature to MS Farms:
-1. Check [ARCHITECTURE.md](./ARCHITECTURE.md) first: can it reuse an existing entity or shared sheet (like `src/components/PasteImportSheet.tsx`)?
-2. If you add a top-level field to `FarmData` or a nested field on `Animal`/`Customer`/`Medicine`, you MUST:
-   - Bump or update `migrateFarmData` in `src/data/seed.ts`
-   - Update `firestore.rules` (using the `firestore-rules-author` specialist agent) so cloud sync never rejects writes
-   - Update `docs/ARCHITECTURE.md` and run `node scripts/doc-dry-run.mjs` to verify zero drift.
