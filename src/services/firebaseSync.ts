@@ -31,6 +31,10 @@ export interface FirebaseConfigObj {
 let appInstance: FirebaseApp | null = null;
 let dbInstance: Firestore | null = null;
 
+export function getFirestoreDb(): Firestore | null {
+  return dbInstance;
+}
+
 export function getEnvFirebaseConfig(): FirebaseConfigObj | null {
   const apiKey = import.meta.env.VITE_FIREBASE_API_KEY;
   const projectId = import.meta.env.VITE_FIREBASE_PROJECT_ID;
@@ -82,9 +86,12 @@ export function subscribeAuth(cb: (user: User | null) => void): () => void {
 }
 
 export async function signInWithGoogle(): Promise<User | null> {
-  if (!appInstance) throw new Error('Firebase is not configured yet. Add config in Settings.');
+  if (!appInstance) {
+    throw new Error('Firebase is not connected yet. Connect Firebase in Settings or try Live Demo.');
+  }
   const auth = getAuth(appInstance);
   const provider = new GoogleAuthProvider();
+  provider.setCustomParameters({ prompt: 'select_account' });
   const res = await signInWithPopup(auth, provider);
   return res.user;
 }

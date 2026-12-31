@@ -333,3 +333,49 @@ export const PROTOCOL_DEFAULTS: ProtocolDefault[] = [
     description: 'Heifer / herd protection schedule'
   }
 ];
+
+// =============================================================================
+// MULTI-TENANT SAAS ACCESS, APPROVAL & VARIABLE PRICING TYPES (v6)
+// =============================================================================
+
+export type AccessStatus = 'trial' | 'pending' | 'approved' | 'suspended';
+export type AccessPlan = 'trial' | 'monthly' | 'yearly' | 'lifetime';
+
+export interface SaasConfig {
+  monthlyPrice: number;
+  yearlyPrice: number;
+  trialDays: number;
+  requirePreApproval: boolean;
+  upiId: string;
+  upiPayeeName: string;
+  supportWhatsApp: string;
+  masterSheetCopyUrl: string;
+  currency?: string;
+  updatedAt: string;
+}
+
+export interface AccessRequest {
+  uid: string;
+  email: string;
+  displayName: string;
+  farmName: string;
+  phone: string;
+  status: AccessStatus;
+  plan: AccessPlan;
+  createdAt: string;
+  trialStartedAt?: string;
+  expiresAtMs: number;
+  paymentUtr?: string;
+  paymentNote?: string;
+  paymentSubmittedAt?: string;
+  assignedSheetUrl?: string;
+  adminNote?: string;
+  updatedAt: string;
+}
+
+export interface AdminRecord {
+  email: string;
+  role: 'superadmin' | 'admin';
+  addedAt: string;
+  addedBy?: string;
+}

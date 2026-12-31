@@ -1966,3 +1966,110 @@ export function blobToBase64(blob: Blob): Promise<string> {
 export function isWebSpeechSupported(): boolean {
   return typeof window !== 'undefined' && ('SpeechRecognition' in window || 'webkitSpeechRecognition' in window);
 }
+
+// =============================================================================
+// BULK REGISTER / NOTEBOOK PHOTO → CUSTOMER LIST AI EXTRACTOR (GEMINI VISION)
+// =============================================================================
+export interface ExtractedCustomerRow {
+  name: string;
+  phone: string;
+  milkType: 'buffalo' | 'cow';
+  morningRegular: number;
+  eveningRegular: number;
+  lane: string;
+}
+
+export async function extractCustomersFromPhoto(
+  apiKey: string,
+  file: File
+): Promise<{ rows: ExtractedCustomerRow[]; rawNotes?: string }> {
+  const key = apiKey.trim();
+  if (!key) {
+    throw new Error('Add your Gemini API Key in Settings to scan handwritten milk registers.');
+  }
+
+  const base64 = await blobToBase64(file);
+  const mimeType = file.type || 'image/jpeg';
+
+  const systemPrompt = `You are a precision OCR assistant for Indian dairy farms.
+Extract EVERY customer row visible in this photo of a handwritten milk notebook, printed customer sheet, or WhatsApp list screenshot.
+Rules:
+- Preserve exact Indian names cleanly in English/Title Case (transliterate Telugu/Hindi names cleanly if handwritten in Telugu).
+- Phone numbers: digits only (10 digits if Indian mobile, empty string if not shown).
+- milkType: "cow" ONLY if explicitly marked cow/C/ఆవు; otherwise default to "buffalo".
+- morningRegular & eveningRegular: liters per session as decimal numbers (e.g. 0.5, 1.0, 1.5, 2.0). If only one daily quantity is written, put it in morningRegular and 0 in eveningRegular.
+- lane: street/colony/route if visible, otherwise "Main Road".
+- Do NOT invent customers that are not in the image.`;
+
+  const body = {
+    system_instruction: { parts: [{ text: systemPrompt }] },
+    contents: [
+      {
+        role: 'user',
+        parts: [
+          { text: 'Extract all milk customers and daily quantities from this image into the JSON schema.' },
+          { inline_data: { mime_type: mimeType, data: base64 } }
+        ]
+      }
+    ],
+    generationConfig: {
+      temperature: 0.1,
+      thinkingConfig: { thinkingLevel: 'MINIMAL' },
+      responseMimeType: 'application/json',
+      responseSchema: {
+        type: 'OBJECT',
+        properties: {
+          customers: {
+            type: 'ARRAY',
+            items: {
+              type: 'OBJECT',
+              properties: {
+                name: { type: 'STRING' },
+                phone: { type: 'STRING' },
+                milkType: { type: 'STRING', enum: ['buffalo', 'cow'] },
+                morningRegular: { type: 'NUMBER' },
+                eveningRegular: { type: 'NUMBER' },
+                lane: { type: 'STRING' }
+              },
+              required: ['name', 'milkType', 'morningRegular', 'eveningRegular']
+            }
+          },
+          notes: { type: 'STRING' }
+        },
+        required: ['customers']
+      }
+    }
+  };
+
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3.5-flash-lite:generateContent?key=${encodeURIComponent(key)}`;
+  const resp = await fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body)
+  });
+
+  if (!resp.ok) {
+    const errText = await resp.text().catch(() => '');
+    throw new Error(`Gemini Vision error (${resp.status}): ${errText.slice(0, 140)}`);
+  }
+
+  const json = await resp.json();
+  const textOut = json?.candidates?.[0]?.content?.parts?.[0]?.text || '{}';
+  const parsed = JSON.parse(textOut) as {
+    customers?: Array<Partial<ExtractedCustomerRow>>;
+    notes?: string;
+  };
+
+  const rows: ExtractedCustomerRow[] = (parsed.customers || [])
+    .filter((c) => Boolean(c.name && c.name.trim()))
+    .map((c) => ({
+      name: String(c.name || '').trim(),
+      phone: String(c.phone || '').replace(/[^\d+]/g, ''),
+      milkType: c.milkType === 'cow' ? 'cow' : 'buffalo',
+      morningRegular: Number.isFinite(Number(c.morningRegular)) ? Math.max(0, +Number(c.morningRegular).toFixed(1)) : 1.0,
+      eveningRegular: Number.isFinite(Number(c.eveningRegular)) ? Math.max(0, +Number(c.eveningRegular).toFixed(1)) : 0,
+      lane: String(c.lane || '').trim() || 'Main Road'
+    }));
+
+  return { rows, rawNotes: parsed.notes };
+}

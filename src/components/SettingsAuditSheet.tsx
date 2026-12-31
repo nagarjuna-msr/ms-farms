@@ -8,6 +8,7 @@ import {
   History,
   Mic,
   RotateCcw,
+  Shield,
   Smartphone,
   Trash2,
   Upload
@@ -26,7 +27,10 @@ interface SettingsAuditSheetProps {
   syncStatus: 'local' | 'syncing' | 'synced' | 'offline';
   isAppInstalled?: boolean;
   canNativeInstall?: boolean;
+  isAdmin?: boolean;
   onInstallApp?: () => void;
+  onOpenAdminPanel?: () => void;
+  onPreviewAuthGate?: (mode: 'welcome' | 'gated') => void;
   onClose: () => void;
   onUpdateSettings: (patch: Partial<FarmSettings>) => void;
   onUndoAudit: (id: string) => void;
@@ -54,7 +58,10 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   syncStatus,
   isAppInstalled = false,
   canNativeInstall = false,
+  isAdmin = false,
   onInstallApp,
+  onOpenAdminPanel,
+  onPreviewAuthGate,
   onClose,
   onUpdateSettings,
   onUndoAudit,
@@ -242,6 +249,60 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Founder SaaS Console & Auth Preview */}
+              {(isAdmin || !firebaseReady) && (
+                <div className="s-tint-gold p-3.5 space-y-2.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2">
+                      <Shield className="w-4 h-4 text-[var(--gold-deep)] shrink-0" />
+                      <div>
+                        <div className="text-[13px] font-semibold text-[var(--ink)]">
+                          {isAdmin ? 'Founder Admin Console' : 'SaaS Launchpad (Admin & Billing)'}
+                        </div>
+                        <div className="text-[11px] text-[var(--ink-soft)]">
+                          {isAdmin
+                            ? 'Approve farms, edit variable pricing & assign sheets'
+                            : 'Preview approvals, variable pricing & UPI gate before Firebase'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+                  <div className="flex flex-wrap gap-1.5">
+                    {onOpenAdminPanel && (
+                      <button
+                        type="button"
+                        onClick={onOpenAdminPanel}
+                        className="h-9 px-3 rounded-xl text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
+                        style={{ background: 'var(--ink)' }}
+                      >
+                        <Shield className="w-3.5 h-3.5 text-[#F8CB6A]" />
+                        {isAdmin ? 'Open Admin Panel' : 'Preview Admin Panel'}
+                      </button>
+                    )}
+                    {onPreviewAuthGate && !firebaseReady && (
+                      <>
+                        <button
+                          type="button"
+                          onClick={() => onPreviewAuthGate('welcome')}
+                          className="h-9 px-3 rounded-xl text-[12px] font-semibold press"
+                          style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+                        >
+                          Login Screen
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onPreviewAuthGate('gated')}
+                          className="h-9 px-3 rounded-xl text-[12px] font-semibold press"
+                          style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+                        >
+                          UPI Renewal Gate
+                        </button>
+                      </>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Farm Name, Billing UPI & Google Sheet Sync */}
               <div className="ms-card p-3.5 space-y-2.5">

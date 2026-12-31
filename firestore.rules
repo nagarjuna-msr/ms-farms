@@ -1,16 +1,86 @@
 rules_version = '2';
 
 // ===============================================================
-// Assumed Data Model — MS Farms Single-Owner PWA
+// Assumed Data Model — MS Farms Multi-Tenant SaaS PWA (v4)
 // ===============================================================
 //
-// This security rules file assumes the following Firestore structure:
+// This security rules file assumes the following Firestore collections:
 //
-// Collection: /users/{userId}/farms/{farmId}
+// ---------------------------------------------------------------
+// 1. Collection: /appAdmins/{email}
+// ---------------------------------------------------------------
+// Document ID: Lowercase email address (e.g. 'founder@gmail.com', max 160 chars)
+// Access Model:
+//   - get: Authenticated user with verified email matching {email} (self-check only),
+//          OR existing admin. Zero listing/enumeration by non-admins.
+//   - list, create, update, delete: Existing admins only (bootstrapped via Console/Admin SDK).
+// Fields (required: 'role', 'addedAt'; optional: 'addedBy'; no extraneous fields):
+//   - role: string (required, 'superadmin' | 'admin') - Admin role level
+//   - addedAt: string | timestamp (required, ISO 8601 <= 40 chars or Firestore Timestamp)
+//   - addedBy: string (optional, <= 160 chars) - Email/identifier of granting admin
+//
+// ---------------------------------------------------------------
+// 2. Collection: /appConfig/{docId}
+// ---------------------------------------------------------------
+// Document ID: 'saas' (public live pricing & UPI configuration; NO secrets or PII)
+// Access Model:
+//   - get: Public for docId == 'saas' (explicitly requested so Welcome/Pricing screen
+//          displays live variable pricing/trialDays before sign-in); admin-only otherwise.
+//   - list: Admins only.
+//   - create, update: Admins only, restricted to docId == 'saas', strictly schema-validated.
+//   - delete: Denied (false).
+// Fields (9 required + 1 optional 'currency'; no extraneous fields):
+//   - monthlyPrice: number (required, 0..100000)
+//   - yearlyPrice: number (required, 0..1000000)
+//   - trialDays: number (required, 0..365)
+//   - requirePreApproval: bool (required)
+//   - upiId: string (required, <= 100 chars)
+//   - upiPayeeName: string (required, <= 100 chars)
+//   - supportWhatsApp: string (required, <= 30 chars)
+//   - masterSheetCopyUrl: string (required, '' or http(s) URL, <= 512 chars)
+//   - updatedAt: string (required, ISO 8601 date string <= 40 chars)
+//   - currency: string (optional, 1..10 chars)
+//
+// ---------------------------------------------------------------
+// 3. Collection: /accessRequests/{userId}
+// ---------------------------------------------------------------
+// Document ID: Firebase Auth UID ({userId})
+// Access Model (contains PII: email, displayName, phone, paymentUtr):
+//   - get: Document owner (isOwner(userId)) OR admin.
+//   - list: Admins only.
+//   - create: Admin (any valid record for userId) OR Owner (strict anti-spoofing:
+//             uid == auth.uid, email matches verified/auth token, plan == 'trial',
+//             expiresAt <= request.time + 31d, status == 'pending' when pre-approval
+//             enabled else 'trial'|'pending', assignedSheetUrl & adminNote empty/absent).
+//   - update: Admin (keeping uid immutable) OR Owner (ONLY farmName, phone, paymentUtr,
+//             paymentNote, paymentSubmittedAt, updatedAt via diff().affectedKeys().hasOnly()).
+//   - delete: Admins only (prevents owner delete-and-recreate infinite trial exploit).
+// Fields (10 required + 6 optional; no extraneous fields):
+//   - uid: string (required, 1..128 chars, immutable, == {userId})
+//   - email: string (required, '' or valid email <= 160 chars)
+//   - displayName: string (required, <= 120 chars)
+//   - farmName: string (required, <= 120 chars)
+//   - phone: string (required, <= 30 chars)
+//   - status: string (required, 'trial' | 'pending' | 'approved' | 'suspended')
+//   - plan: string (required, 'trial' | 'monthly' | 'yearly' | 'lifetime')
+//   - createdAt: string | timestamp (required, ISO 8601 <= 40 chars or Timestamp)
+//   - expiresAt: timestamp (required, Firestore Timestamp for server-clock comparison)
+//   - updatedAt: string | timestamp (required, ISO 8601 <= 40 chars or Timestamp)
+//   - trialStartedAt: string | timestamp (optional, '' or ISO 8601 <= 40 chars or Timestamp)
+//   - paymentUtr: string (optional, <= 100 chars)
+//   - paymentNote: string (optional, <= 500 chars)
+//   - paymentSubmittedAt: string | timestamp (optional, '' or ISO 8601 <= 40 chars or Timestamp)
+//   - assignedSheetUrl: string (optional, '' or http(s) URL <= 512 chars)
+//   - adminNote: string (optional, <= 500 chars)
+//
+// ---------------------------------------------------------------
+// 4. Collection: /users/{userId}/farms/{farmId}
+// ---------------------------------------------------------------
 // Document ID: 'ms-farms-main' (or any valid farm ID matching ^[a-zA-Z0-9_-]{1,64}$)
-// Access Model: Strictly private per authenticated owner (request.auth.uid == userId).
+// Access Model: Strictly private per authenticated owner (request.auth.uid == userId)
+//               WITH active SaaS subscription/trial access (hasActiveAccess(userId)).
 //               Contains PII (customer names, phones, lanes, payments) and farm config;
-//               no public or cross-user read/write access is ever permitted.
+//               no public or cross-user (not even admin-to-other-farmer) access is permitted.
 //               Note: The client writes directly to /users/{userId}/farms/{farmId}
 //               without creating a parent /users/{userId} document.
 //
@@ -70,6 +140,23 @@ service cloud.firestore {
       return isAuthenticated() && request.auth.uid == userId;
     }
 
+    // Check if the authenticated user has a non-empty verified email claim
+    function hasVerifiedEmail() {
+      return isAuthenticated() &&
+        'email' in request.auth.token &&
+        request.auth.token.email is string &&
+        request.auth.token.email.size() > 0 &&
+        request.auth.token.email.size() <= 160 &&
+        'email_verified' in request.auth.token &&
+        request.auth.token.email_verified == true;
+    }
+
+    // Check if the authenticated user is a registered admin (trusted email_verified claim + /appAdmins registry)
+    function isAdmin() {
+      return hasVerifiedEmail() &&
+        exists(/databases/$(database)/documents/appAdmins/$(request.auth.token.email.lower()));
+    }
+
     // Verify optional uid field matches authenticated user on create
     function uidUnchanged() {
       return !('uid' in request.resource.data) ||
@@ -98,11 +185,28 @@ service cloud.firestore {
         (url.matches("^https://.*") || url.matches("^http://.*"));
     }
 
+    // Validate email format
+    function isValidEmail(email) {
+      return email is string &&
+        email.size() <= 160 &&
+        email.matches("^[a-zA-Z0-9._%+-]+@[a-zA-Z0-9.-]+\\.[a-zA-Z]{2,}$");
+    }
+
+    // Validate lowercase admin email document ID
+    function isValidAdminEmailId(email) {
+      return isValidEmail(email) && email == email.lower();
+    }
+
     // Validate ISO 8601 date-time string format (YYYY-MM-DDTHH:MM:SS...)
     function isValidDateString(dateStr) {
       return dateStr is string &&
         dateStr.size() <= 40 &&
         dateStr.matches("^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}(\\.\\d{1,9})?(Z|[+-]\\d{2}:\\d{2})$");
+    }
+
+    // Accept either a Firestore Timestamp or a bounded ISO 8601 date string
+    function isValidTimestampOrIso(val) {
+      return val is timestamp || isValidDateString(val);
     }
 
     // Validate a list type and enforce upper bound against DoS
@@ -121,8 +225,171 @@ service cloud.firestore {
         farmId.matches("^[a-zA-Z0-9_-]{1,64}$");
     }
 
+    // Check whether /appConfig/saas currently enforces pre-approval before trial access
+    function isPreApprovalRequired() {
+      return exists(/databases/$(database)/documents/appConfig/saas) &&
+        get(/databases/$(database)/documents/appConfig/saas).data.requirePreApproval == true;
+    }
+
+    // Verify access request email matches authenticated token email when present
+    function isMatchingAuthEmail(emailVal) {
+      return ('email' in request.auth.token &&
+              request.auth.token.email is string &&
+              request.auth.token.email.size() > 0)
+        ? (emailVal == request.auth.token.email || emailVal == request.auth.token.email.lower())
+        : (emailVal is string && emailVal.size() <= 160);
+    }
+
+    // Evaluate an existing accessRequests/{userId} doc for active trial/paid subscription
+    function hasValidSubscriptionDoc(userId) {
+      let acc = get(/databases/$(database)/documents/accessRequests/$(userId)).data;
+      return acc.status in ['trial', 'approved'] &&
+        (acc.plan == 'lifetime' || (acc.expiresAt is timestamp && acc.expiresAt > request.time));
+    }
+
+    // Check whether userId has active SaaS access (registered admin or non-expired trial/approved plan)
+    function hasActiveAccess(userId) {
+      return isAdmin() || (
+        exists(/databases/$(database)/documents/accessRequests/$(userId)) &&
+        hasValidSubscriptionDoc(userId)
+      );
+    }
+
     // ===============================================================
-    // Domain Validators (Applied on BOTH create and update)
+    // Domain Validators — Multi-Tenant SaaS Collections (create & update)
+    // ===============================================================
+
+    // Validate /appAdmins/{email} document
+    function isValidAdminDoc(data) {
+      return data is map &&
+        data.keys().hasAll(['role', 'addedAt']) &&
+        data.keys().hasOnly(['role', 'addedAt', 'addedBy']) &&
+        data.role is string &&
+        data.role in ['superadmin', 'admin'] &&
+        isValidTimestampOrIso(data.addedAt) &&
+        (!('addedBy' in data) || data.addedBy == null ||
+          (data.addedBy is string && data.addedBy.size() <= 160));
+    }
+
+    // Validate /appConfig/saas public pricing & UPI config document
+    function isValidSaasConfig(data) {
+      let requiredFields = [
+        'monthlyPrice',
+        'yearlyPrice',
+        'trialDays',
+        'requirePreApproval',
+        'upiId',
+        'upiPayeeName',
+        'supportWhatsApp',
+        'masterSheetCopyUrl',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'monthlyPrice',
+        'yearlyPrice',
+        'trialDays',
+        'requirePreApproval',
+        'upiId',
+        'upiPayeeName',
+        'supportWhatsApp',
+        'masterSheetCopyUrl',
+        'updatedAt',
+        'currency'
+      ];
+      return data is map &&
+        data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.monthlyPrice is number && data.monthlyPrice >= 0 && data.monthlyPrice <= 100000 &&
+        data.yearlyPrice is number && data.yearlyPrice >= 0 && data.yearlyPrice <= 1000000 &&
+        data.trialDays is number && data.trialDays >= 0 && data.trialDays <= 365 &&
+        data.requirePreApproval is bool &&
+        data.upiId is string && data.upiId.size() <= 100 &&
+        data.upiPayeeName is string && data.upiPayeeName.size() <= 100 &&
+        data.supportWhatsApp is string && data.supportWhatsApp.size() <= 30 &&
+        data.masterSheetCopyUrl is string &&
+        data.masterSheetCopyUrl.size() <= 512 &&
+        (data.masterSheetCopyUrl == '' || isValidUrl(data.masterSheetCopyUrl)) &&
+        isValidDateString(data.updatedAt) &&
+        (!('currency' in data) || data.currency == null ||
+          (data.currency is string && data.currency.size() >= 1 && data.currency.size() <= 10));
+    }
+
+    // Validate /accessRequests/{userId} schema, types, enums, and size bounds
+    function isValidAccessRequest(data) {
+      let requiredFields = [
+        'uid',
+        'email',
+        'displayName',
+        'farmName',
+        'phone',
+        'status',
+        'plan',
+        'createdAt',
+        'expiresAt',
+        'updatedAt'
+      ];
+      let allowedFields = [
+        'uid',
+        'email',
+        'displayName',
+        'farmName',
+        'phone',
+        'status',
+        'plan',
+        'createdAt',
+        'expiresAt',
+        'updatedAt',
+        'trialStartedAt',
+        'paymentUtr',
+        'paymentNote',
+        'paymentSubmittedAt',
+        'assignedSheetUrl',
+        'adminNote'
+      ];
+      return data is map &&
+        data.keys().hasAll(requiredFields) &&
+        data.keys().hasOnly(allowedFields) &&
+        data.uid is string && data.uid.size() >= 1 && data.uid.size() <= 128 &&
+        data.email is string && data.email.size() <= 160 &&
+        (data.email == '' || isValidEmail(data.email)) &&
+        data.displayName is string && data.displayName.size() <= 120 &&
+        data.farmName is string && data.farmName.size() <= 120 &&
+        data.phone is string && data.phone.size() <= 30 &&
+        data.status is string && data.status in ['trial', 'pending', 'approved', 'suspended'] &&
+        data.plan is string && data.plan in ['trial', 'monthly', 'yearly', 'lifetime'] &&
+        isValidTimestampOrIso(data.createdAt) &&
+        data.expiresAt is timestamp &&
+        isValidTimestampOrIso(data.updatedAt) &&
+        (!('trialStartedAt' in data) || data.trialStartedAt == null || data.trialStartedAt == '' ||
+          isValidTimestampOrIso(data.trialStartedAt)) &&
+        (!('paymentUtr' in data) || data.paymentUtr == null ||
+          (data.paymentUtr is string && data.paymentUtr.size() <= 100)) &&
+        (!('paymentNote' in data) || data.paymentNote == null ||
+          (data.paymentNote is string && data.paymentNote.size() <= 500)) &&
+        (!('paymentSubmittedAt' in data) || data.paymentSubmittedAt == null || data.paymentSubmittedAt == '' ||
+          isValidTimestampOrIso(data.paymentSubmittedAt)) &&
+        (!('assignedSheetUrl' in data) || data.assignedSheetUrl == null ||
+          (data.assignedSheetUrl is string && data.assignedSheetUrl.size() <= 512 &&
+            (data.assignedSheetUrl == '' || isValidUrl(data.assignedSheetUrl)))) &&
+        (!('adminNote' in data) || data.adminNote == null ||
+          (data.adminNote is string && data.adminNote.size() <= 500));
+    }
+
+    // Strict anti-spoofing checks when a user creates their own /accessRequests/{userId} doc
+    function isValidOwnerAccessCreate(data) {
+      let preApproval = isPreApprovalRequired();
+      return data.uid == request.auth.uid &&
+        isMatchingAuthEmail(data.email) &&
+        data.plan == 'trial' &&
+        data.expiresAt is timestamp &&
+        data.expiresAt <= request.time + duration.value(31, 'd') &&
+        (preApproval ? data.status == 'pending' : data.status in ['trial', 'pending']) &&
+        (!('assignedSheetUrl' in data) || data.assignedSheetUrl == null || data.assignedSheetUrl == '') &&
+        (!('adminNote' in data) || data.adminNote == null || data.adminNote == '');
+    }
+
+    // ===============================================================
+    // Domain Validators — FarmData (Applied on BOTH create and update)
     // ===============================================================
 
     function isValidShedInfo(shed, expectedId) {
@@ -504,21 +771,86 @@ service cloud.firestore {
     // Collection Rules
     // ===============================================================
 
-    // Private per-owner farm state document (e.g. /users/{uid}/farms/ms-farms-main)
+    // 1. Admin registry keyed by lowercase verified email
+    match /appAdmins/{email} {
+      // Non-admins can ONLY check their own lowercase verified email (zero enumeration)
+      allow get: if (hasVerifiedEmail() && request.auth.token.email.lower() == email) || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        isValidAdminEmailId(email) &&
+        isValidAdminDoc(request.resource.data);
+      allow update: if isAdmin() &&
+        isValidAdminEmailId(email) &&
+        isValidAdminDoc(request.resource.data);
+      allow delete: if isAdmin();
+    }
+
+    // 2. Public SaaS pricing & UPI configuration (/appConfig/saas)
+    match /appConfig/{docId} {
+      // Explicitly public GET for 'saas' doc only (pricing/UPI display before sign-in; zero PII/secrets)
+      allow get: if docId == 'saas' || isAdmin();
+      allow list: if isAdmin();
+      allow create: if isAdmin() &&
+        docId == 'saas' &&
+        isValidSaasConfig(request.resource.data);
+      allow update: if isAdmin() &&
+        docId == 'saas' &&
+        isValidSaasConfig(request.resource.data);
+      allow delete: if false;
+    }
+
+    // 3. Per-user subscription / approval records (/accessRequests/{userId})
+    match /accessRequests/{userId} {
+      allow get: if isOwner(userId) || isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isValidAccessRequest(request.resource.data) && (
+        (isAdmin() && request.resource.data.uid == userId) ||
+        (isOwner(userId) && isValidOwnerAccessCreate(request.resource.data))
+      );
+
+      allow update: if isValidAccessRequest(request.resource.data) && (
+        (isAdmin() &&
+          request.resource.data.uid == resource.data.uid &&
+          request.resource.data.uid == userId) ||
+        (isOwner(userId) &&
+          uidNotModified() &&
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'farmName',
+            'phone',
+            'paymentUtr',
+            'paymentNote',
+            'paymentSubmittedAt',
+            'updatedAt'
+          ]))
+      );
+
+      // Never allow owners to delete & recreate for infinite free trials
+      allow delete: if isAdmin();
+    }
+
+    // 4. Private per-owner farm state document (e.g. /users/{uid}/farms/ms-farms-main)
+    // Strictly private to the farm owner (never cross-user) AND gated by active SaaS access
     match /users/{userId}/farms/{farmId} {
-      allow read: if isOwner(userId) && isValidFarmId(farmId);
+      allow read: if isOwner(userId) &&
+        isValidFarmId(farmId) &&
+        hasActiveAccess(userId);
 
       allow create: if isOwner(userId) &&
         isValidFarmId(farmId) &&
+        hasActiveAccess(userId) &&
         uidUnchanged() &&
         isValidFarmDocument(request.resource.data);
 
       allow update: if isOwner(userId) &&
         isValidFarmId(farmId) &&
+        hasActiveAccess(userId) &&
         uidNotModified() &&
         isValidFarmDocument(request.resource.data);
 
-      allow delete: if isOwner(userId) && isValidFarmId(farmId);
+      allow delete: if isOwner(userId) &&
+        isValidFarmId(farmId) &&
+        hasActiveAccess(userId);
     }
 
     // Default deny for all other paths and subcollections

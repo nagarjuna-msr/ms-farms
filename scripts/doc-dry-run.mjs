@@ -78,13 +78,16 @@ const symbolChecks = [
   { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
   { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
-  { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
+  { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'extractCustomersFromPhoto', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
+  { file: 'src/services/saasService.ts', symbols: ['DEFAULT_SAAS_CONFIG', 'evaluateAccess', 'subscribeSaasConfig', 'saveSaasConfig', 'checkIsAdminEmail', 'ensureInitialAccessRequest', 'submitOwnerPaymentProof', 'adminUpdateFarmAccess', 'fetchGoogleSheetCsv', 'buildUpiPaymentUri'] },
   { file: 'src/components/ModalSheet.tsx', symbols: ['ModalSheet', 'useBodyScrollLock', 'createPortal'] },
   { file: 'src/components/UIPrimitives.tsx', symbols: ['UnderlineTabs', 'ChipRail'] },
   { file: 'src/hooks/usePWAInstall.ts', symbols: ['usePWAInstall', 'beforeinstallprompt'] },
   { file: 'src/components/InstallAppBanner.tsx', symbols: ['InstallAppBanner', 'Install MS Farms App'] },
+  { file: 'src/components/AuthGateView.tsx', symbols: ['AuthGateView', 'Try Live Demo'] },
+  { file: 'src/components/AdminPanelSheet.tsx', symbols: ['AdminPanelSheet', 'Founder Admin Console'] },
   { file: 'src/components/AISheet.tsx', symbols: ['createPortal', 'useBodyScrollLock'] },
-  { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings'] }
+  { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings', 'isAdmin', 'hasActiveAccess', 'isValidSaasConfig', 'isValidAccessRequest'] }
 ];
 
 for (const group of symbolChecks) {

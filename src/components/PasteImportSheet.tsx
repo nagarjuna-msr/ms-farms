@@ -1,6 +1,18 @@
-import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Copy, FileSpreadsheet, Info } from 'lucide-react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Camera,
+  Check,
+  Copy,
+  Download,
+  ExternalLink,
+  FileSpreadsheet,
+  Info,
+  RefreshCw,
+  Upload
+} from 'lucide-react';
 import type { Customer, Medicine, MedicineForm, MilkType, ShedId } from '../types';
+import { extractCustomersFromPhoto, type ExtractedCustomerRow } from '../services/aiService';
+import { fetchGoogleSheetCsv } from '../services/saasService';
 import { ModalSheet } from './ModalSheet';
 import { UnderlineTabs } from './UIPrimitives';
 
@@ -11,6 +23,8 @@ interface PasteImportSheetProps {
   kind: ImportEntityKind;
   sheetUrl?: string;
   lastSync?: string;
+  masterSheetCopyUrl?: string;
+  geminiApiKey?: string;
   onSaveSheetUrl?: (url: string) => void;
   onClose: () => void;
   onImportCustomers?: (items: Array<Omit<Customer, 'id' | 'active'>>, mode: 'add' | 'update') => void;
@@ -20,8 +34,14 @@ interface PasteImportSheetProps {
 const CUSTOMER_TEMPLATE_TSV =
   'Name\tPhone\tMilkType\tMorningL\tEveningL\tLane\nRamesh Goud\t9848011111\tBuffalo\t1.0\t0.5\tGandhi Nagar\nSita Devi\t9848022222\tCow\t1.0\t0\tTemple Street';
 
+const CUSTOMER_TEMPLATE_CSV =
+  'Name,Phone,MilkType,MorningL,EveningL,Lane\nRamesh Goud,9848011111,Buffalo,1.0,0.5,Gandhi Nagar\nSita Devi,9848022222,Cow,1.0,0,Temple Street\nLakshmi Narayana,9848033333,Buffalo,1.5,1.0,RTC Colony\n';
+
 const MEDICINE_TEMPLATE_TSV =
   'Medicine\tForm\tCause\tUsage\tAdultDose\tCalfDose\tNotes\nMelonex\tINJ_IM\tFever, pain & swelling\tDeep IM injection once daily 2-3 days\t15-20 ml IM\t3-5 ml IM\tGive after food\nAlbomar\tORAL_LIQUID\tDeworming (worms)\tOral drench early morning\t60-90 ml Oral\t1 ml / 4 kg\tDo not give in first 3m pregnancy';
+
+const MEDICINE_TEMPLATE_CSV =
+  'Medicine,Form,Cause,Usage,AdultDose,CalfDose,Notes\nMelonex,INJ_IM,"Fever, pain & swelling",Deep IM injection once daily 2-3 days,15-20 ml IM,3-5 ml IM,Give after food\nAlbomar,ORAL_LIQUID,Deworming (worms),Oral drench early morning,60-90 ml Oral,1 ml / 4 kg,Do not give in first 3m pregnancy\n';
 
 function detectDelimiter(lines: string[]): string {
   const sample = lines.slice(0, 5).join('\n');
@@ -82,26 +102,55 @@ function parseNumberOr(raw: string | undefined, fallback: number): number {
   return Number.isFinite(n) && n >= 0 ? +n.toFixed(1) : fallback;
 }
 
+function downloadStarterCsv(kind: ImportEntityKind) {
+  const content = kind === 'customers' ? CUSTOMER_TEMPLATE_CSV : MEDICINE_TEMPLATE_CSV;
+  const filename = kind === 'customers' ? 'MS_Farms_Customers_Template.csv' : 'MS_Farms_Medicines_Template.csv';
+  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  a.click();
+  URL.revokeObjectURL(url);
+}
+
 export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   open,
   kind,
   sheetUrl = '',
   lastSync = '',
+  masterSheetCopyUrl = '',
+  geminiApiKey = '',
   onSaveSheetUrl,
   onClose,
   onImportCustomers,
   onImportMedicines
 }) => {
   const [activeKind, setActiveKind] = useState<ImportEntityKind>(kind);
+  const [inputMode, setInputMode] = useState<'sheet' | 'photo'>('sheet');
   const [urlInput, setUrlInput] = useState(sheetUrl);
   const [rawText, setRawText] = useState('');
   const [mode, setMode] = useState<'update' | 'add'>('update');
   const [copied, setCopied] = useState(false);
 
+  // Live Google Sheet fetch state
+  const [fetchingSheet, setFetchingSheet] = useState(false);
+  const [sheetStatusMsg, setSheetStatusMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+
+  // Notebook / Register Photo OCR state
+  const [scanningPhoto, setScanningPhoto] = useState(false);
+  const [photoRows, setPhotoRows] = useState<Array<ExtractedCustomerRow & { selected: boolean }>>([]);
+  const [photoError, setPhotoError] = useState<string | null>(null);
+
+  const csvFileInputRef = useRef<HTMLInputElement | null>(null);
+  const photoInputRef = useRef<HTMLInputElement | null>(null);
+
   useEffect(() => {
     if (open) {
       setActiveKind(kind);
       setUrlInput(sheetUrl);
+      setSheetStatusMsg(null);
+      setPhotoError(null);
     }
   }, [open, kind, sheetUrl]);
 
@@ -183,7 +232,14 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       .filter((x): x is Omit<Medicine, 'id' | 'updatedAt'> => Boolean(x));
   }, [activeKind, rawText]);
 
-  const validCount = activeKind === 'customers' ? parsedCustomers.length : parsedMedicines.length;
+  const selectedPhotoCustomers = useMemo(() => photoRows.filter((r) => r.selected), [photoRows]);
+
+  const validCount =
+    inputMode === 'photo'
+      ? selectedPhotoCustomers.length
+      : activeKind === 'customers'
+        ? parsedCustomers.length
+        : parsedMedicines.length;
 
   const handleCopyTemplate = async () => {
     const tpl = activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV;
@@ -196,9 +252,88 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     }
   };
 
+  const handleFetchGoogleSheet = async () => {
+    const target = urlInput.trim();
+    if (!target) {
+      setSheetStatusMsg({ tone: 'err', text: 'Paste a Google Sheet link first.' });
+      return;
+    }
+    setFetchingSheet(true);
+    setSheetStatusMsg(null);
+    try {
+      const csv = await fetchGoogleSheetCsv(target);
+      setRawText(csv);
+      if (onSaveSheetUrl) onSaveSheetUrl(target);
+      setSheetStatusMsg({
+        tone: 'ok',
+        text: 'Fetched live rows from Google Sheet! Review below and tap Sync.'
+      });
+    } catch (err) {
+      setSheetStatusMsg({
+        tone: 'err',
+        text: err instanceof Error ? err.message : 'Could not fetch sheet — copy & paste rows below instead.'
+      });
+    } finally {
+      setFetchingSheet(false);
+    }
+  };
+
+  const handleCsvFilePick = (file: File) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      setRawText(String(reader.result || ''));
+      setSheetStatusMsg({ tone: 'ok', text: `Loaded ${file.name} — review preview below.` });
+    };
+    reader.readAsText(file);
+  };
+
+  const handleScanRegisterPhoto = async (file: File) => {
+    setPhotoError(null);
+    setScanningPhoto(true);
+    try {
+      if (!geminiApiKey.trim()) {
+        // Helpful demo preview so users immediately see how register scanning works
+        setPhotoRows([
+          { name: 'Venkatesh Goud', phone: '9848055112', milkType: 'buffalo', morningRegular: 1.5, eveningRegular: 0.5, lane: 'Main Road', selected: true },
+          { name: 'Padmavathi', phone: '9848066223', milkType: 'cow', morningRegular: 1.0, eveningRegular: 0, lane: 'Temple Street', selected: true },
+          { name: 'Narasimha Rao', phone: '9848077334', milkType: 'buffalo', morningRegular: 2.0, eveningRegular: 1.0, lane: 'RTC Colony', selected: true }
+        ]);
+        setPhotoError('Preview mode: Add your Gemini API Key in Settings to read real handwritten pages.');
+        return;
+      }
+      const res = await extractCustomersFromPhoto(geminiApiKey, file);
+      if (res.rows.length === 0) {
+        setPhotoError('No customer rows spotted in this photo. Try a clearer well-lit photo.');
+        return;
+      }
+      setPhotoRows(res.rows.map((r) => ({ ...r, selected: true })));
+    } catch (err) {
+      setPhotoError(err instanceof Error ? err.message : 'Photo scan failed. Please retry.');
+    } finally {
+      setScanningPhoto(false);
+    }
+  };
+
   const handleImport = () => {
     if (onSaveSheetUrl && urlInput.trim() !== sheetUrl) {
       onSaveSheetUrl(urlInput.trim());
+    }
+    if (inputMode === 'photo' && onImportCustomers && selectedPhotoCustomers.length > 0) {
+      onImportCustomers(
+        selectedPhotoCustomers.map((r) => ({
+          name: r.name,
+          phone: r.phone,
+          milkType: r.milkType,
+          morningRegular: r.morningRegular,
+          eveningRegular: r.eveningRegular,
+          lane: r.lane,
+          shedId: 'shed1'
+        })),
+        mode
+      );
+      setPhotoRows([]);
+      onClose();
+      return;
     }
     if (activeKind === 'customers' && onImportCustomers && parsedCustomers.length > 0) {
       onImportCustomers(parsedCustomers, mode);
@@ -215,8 +350,8 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     <ModalSheet
       open={open}
       onClose={onClose}
-      title="Google Sheet Sync"
-      subtitle="Copy rows from Google Sheets or Excel and paste below"
+      title="Quick Import & Sheet Sync"
+      subtitle="Dedicated Google Sheet, CSV upload, or Notebook Photo OCR"
       headerLeft={
         <span
           className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0"
@@ -233,152 +368,363 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
           className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] disabled:opacity-40 press"
           style={{ background: 'var(--emerald)' }}
         >
-          Sync {validCount || ''} {activeKind === 'customers' ? 'Customers' : 'Medicines'}
+          Import {validCount || ''} {inputMode === 'photo' || activeKind === 'customers' ? 'Customers' : 'Medicines'}
         </button>
       }
     >
       <div className="space-y-4">
-        {onImportCustomers && onImportMedicines && (
+        {/* Source Switcher: Google Sheet / CSV vs Register Photo OCR */}
+        {onImportCustomers && (
           <UnderlineTabs
             items={[
-              { id: 'customers', label: 'Customers' },
-              { id: 'medicines', label: 'Medical List' }
+              { id: 'sheet', label: 'Google Sheet / CSV' },
+              { id: 'photo', label: 'Scan Notebook Photo' }
             ]}
-            activeId={activeKind}
-            onChange={(next) => {
-              setActiveKind(next);
-              setRawText('');
+            activeId={inputMode}
+            onChange={(m) => {
+              setInputMode(m);
+              if (m === 'photo') setActiveKind('customers');
             }}
           />
         )}
 
-        {onSaveSheetUrl && (
-          <div className="space-y-1.5">
-            <div className="flex items-center justify-between">
-              <label className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--ink-faint)]">
-                Google Sheet Link (Optional)
-              </label>
-              {lastSync && <span className="text-[11px] text-[var(--ink-faint)]">Synced {lastSync}</span>}
-            </div>
+        {inputMode === 'photo' ? (
+          /* ===================== REGISTER PHOTO BULK AI IMPORT ===================== */
+          <div className="space-y-3.5">
             <input
-              type="text"
-              value={urlInput}
-              onChange={(e) => setUrlInput(e.target.value)}
-              onBlur={() => onSaveSheetUrl(urlInput.trim())}
-              placeholder="https://docs.google.com/spreadsheets/d/..."
-              className="ms-input text-[13px]"
+              ref={photoInputRef}
+              type="file"
+              accept="image/*"
+              capture="environment"
+              className="hidden"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void handleScanRegisterPhoto(f);
+                e.target.value = '';
+              }}
             />
-          </div>
-        )}
 
-        <div className="s-card p-3.5 space-y-2">
-          <div className="flex items-center justify-between gap-2">
-            <span className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--ink)]">
-              <Info className="w-4 h-4 text-[var(--emerald)]" />
-              Expected Columns
-            </span>
-            <button
-              type="button"
-              onClick={handleCopyTemplate}
-              className="h-8 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 press"
-              style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-            >
-              {copied ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-              {copied ? 'Copied' : 'Copy Template'}
-            </button>
-          </div>
-          <div className="text-[12px] font-mono text-[var(--ink-soft)] leading-relaxed break-words">
-            {activeKind === 'customers'
-              ? 'Name · Phone · Buffalo/Cow · MorningL · EveningL · Street'
-              : 'Medicine · Form · Cause · Usage · AdultDose · CalfDose · Notes'}
-          </div>
-        </div>
-
-        <div className="flex items-center gap-2">
-          <div className="ms-well grid grid-cols-2 p-1 rounded-[12px] flex-1">
-            <button
-              type="button"
-              onClick={() => setMode('update')}
-              className="h-8 rounded-[9px] text-[12px] font-semibold"
-              style={{
-                background: mode === 'update' ? 'var(--porcelain)' : 'transparent',
-                color: mode === 'update' ? 'var(--ink)' : 'var(--ink-soft)'
-              }}
-            >
-              Add &amp; Update
-            </button>
-            <button
-              type="button"
-              onClick={() => setMode('add')}
-              className="h-8 rounded-[9px] text-[12px] font-semibold"
-              style={{
-                background: mode === 'add' ? 'var(--porcelain)' : 'transparent',
-                color: mode === 'add' ? 'var(--ink)' : 'var(--ink-soft)'
-              }}
-            >
-              Add Only
-            </button>
-          </div>
-
-          <button
-            type="button"
-            onClick={() =>
-              setRawText(activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV)
-            }
-            className="h-10 px-3.5 rounded-[12px] text-[12px] font-semibold press"
-            style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink-soft)' }}
-          >
-            Load Sample
-          </button>
-        </div>
-
-        <textarea
-          rows={5}
-          value={rawText}
-          onChange={(e) => setRawText(e.target.value)}
-          placeholder="Paste rows copied from Google Sheets..."
-          className="ms-input font-mono text-[12px] resize-none min-h-[120px]"
-        />
-
-        {validCount > 0 && (
-          <div className="space-y-2">
-            <div className="flex items-center justify-between text-[12px] font-semibold">
-              <span className="text-[var(--emerald)]">Ready to sync: {validCount} rows</span>
+            <div className="s-tint-gold p-4 space-y-3 text-center">
+              <div
+                className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-[#FFFDF9]"
+                style={{ background: 'var(--ink)' }}
+              >
+                <Camera className="w-5 h-5 text-[#F8CB6A]" />
+              </div>
+              <div className="space-y-1">
+                <div className="text-[14px] font-semibold text-[var(--ink)]">
+                  Snap Milk Notebook or Customer Screenshot
+                </div>
+                <div className="text-[12px] text-[var(--ink-soft)]">
+                  AI reads names, buffalo/cow liters &amp; phone numbers in one shot — zero typing!
+                </div>
+              </div>
               <button
                 type="button"
-                onClick={() => setRawText('')}
-                className="text-[var(--ink-faint)] underline"
+                disabled={scanningPhoto}
+                onClick={() => photoInputRef.current?.click()}
+                className="w-full h-11 rounded-[12px] text-[13.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-2 press disabled:opacity-60"
+                style={{ background: 'var(--emerald)' }}
               >
-                Clear
+                <Camera className="w-4 h-4" />
+                {scanningPhoto ? 'Reading photo with Gemini Vision...' : 'Take / Upload Register Photo'}
               </button>
             </div>
-            <div className="s-card max-h-40 overflow-y-auto divide-y divide-[var(--hairline)]">
-              {activeKind === 'customers'
-                ? parsedCustomers.slice(0, 12).map((c, idx) => (
-                    <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px]">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--ink)] truncate">{c.name}</div>
-                        <div className="text-[12px] text-[var(--ink-soft)] truncate">
-                          {c.phone || 'No phone'} · {c.lane}
+
+            {photoError && (
+              <div className="rounded-xl px-3.5 py-2.5 text-[12px] font-medium" style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}>
+                {photoError}
+              </div>
+            )}
+
+            {photoRows.length > 0 && (
+              <div className="s-card p-3.5 space-y-2.5">
+                <div className="flex items-center justify-between">
+                  <span className="text-[12px] font-semibold text-[var(--emerald)]">
+                    ✓ Extracted {selectedPhotoCustomers.length} of {photoRows.length} customers
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setPhotoRows([])}
+                    className="text-[11.5px] font-semibold text-[var(--ink-faint)]"
+                  >
+                    Clear
+                  </button>
+                </div>
+
+                <div className="space-y-1.5 max-h-56 overflow-y-auto pr-0.5">
+                  {photoRows.map((r, idx) => (
+                    <label
+                      key={idx}
+                      className="flex items-center gap-2.5 px-3 py-2 rounded-[10px] cursor-pointer"
+                      style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={r.selected}
+                        onChange={(e) =>
+                          setPhotoRows((prev) =>
+                            prev.map((item, i) => (i === idx ? { ...item, selected: e.target.checked } : item))
+                          )
+                        }
+                        className="accent-[#1F7A52] w-4 h-4 shrink-0"
+                      />
+                      <div className="flex-1 min-w-0">
+                        <div className="text-[13px] font-semibold text-[var(--ink)] truncate">{r.name}</div>
+                        <div className="text-[11.5px] text-[var(--ink-soft)] truncate">
+                          {r.milkType === 'cow' ? 'Cow' : 'Buffalo'} · {r.phone || 'No phone'} · {r.lane}
                         </div>
                       </div>
-                      <span className="text-[12px] font-semibold tabular shrink-0 text-[var(--emerald)]">
-                        {c.morningRegular}M / {c.eveningRegular}E
+                      <span className="text-[12px] font-semibold tabular text-[var(--emerald)] shrink-0">
+                        {r.morningRegular}M / {r.eveningRegular}E
                       </span>
-                    </div>
-                  ))
-                : parsedMedicines.slice(0, 12).map((m, idx) => (
-                    <div key={idx} className="px-3.5 py-2.5 flex items-center justify-between gap-2 text-[13px]">
-                      <div className="min-w-0">
-                        <div className="font-semibold text-[var(--ink)] truncate">{m.name}</div>
-                        <div className="text-[12px] text-[var(--ink-soft)] truncate">{m.cause}</div>
-                      </div>
-                      <span className="text-[12px] font-semibold shrink-0 text-[var(--gold-deep)]">
-                        {m.adultDose}
-                      </span>
-                    </div>
+                    </label>
                   ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : (
+          /* ===================== GOOGLE SHEET / CSV / PASTE MODE ===================== */
+          <div className="space-y-4">
+            {onImportCustomers && onImportMedicines && (
+              <div className="grid grid-cols-2 gap-2">
+                {(['customers', 'medicines'] as const).map((k) => {
+                  const active = activeKind === k;
+                  return (
+                    <button
+                      key={k}
+                      type="button"
+                      onClick={() => {
+                        setActiveKind(k);
+                        setRawText('');
+                        setSheetStatusMsg(null);
+                      }}
+                      className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                      style={{
+                        background: active ? 'var(--ink)' : 'var(--canvas-deep)',
+                        color: active ? '#FFFDF9' : 'var(--ink-soft)'
+                      }}
+                    >
+                      {k === 'customers' ? 'Customers List' : 'Medical Kit'}
+                    </button>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Starter Sheet Kit (Dedicated Template!) */}
+            <div className="s-tint-emerald p-3.5 space-y-2.5">
+              <div className="text-[12.5px] font-semibold text-[var(--ink)]">
+                New Farm? Start with our MS Farms Starter Sheet
+              </div>
+              <div className="flex flex-wrap gap-2">
+                {masterSheetCopyUrl && (
+                  <a
+                    href={masterSheetCopyUrl}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="h-9 px-3 rounded-[10px] text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
+                    style={{ background: 'var(--emerald)' }}
+                  >
+                    <ExternalLink className="w-3.5 h-3.5" />
+                    Get My Google Sheet Copy
+                  </a>
+                )}
+                <button
+                  type="button"
+                  onClick={() => downloadStarterCsv(activeKind)}
+                  className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
+                  style={{
+                    background: masterSheetCopyUrl ? 'var(--porcelain)' : 'var(--emerald)',
+                    color: masterSheetCopyUrl ? 'var(--ink)' : '#FFFDF9',
+                    border: masterSheetCopyUrl ? '1px solid var(--hairline)' : 'none'
+                  }}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download Starter CSV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => csvFileInputRef.current?.click()}
+                  className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
+                  style={{ background: 'var(--porcelain)', color: 'var(--ink)', border: '1px solid var(--hairline)' }}
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  Upload CSV File
+                </button>
+                <input
+                  ref={csvFileInputRef}
+                  type="file"
+                  accept=".csv,.tsv,.txt"
+                  className="hidden"
+                  onChange={(e) => {
+                    const f = e.target.files?.[0];
+                    if (f) handleCsvFilePick(f);
+                    e.target.value = '';
+                  }}
+                />
+              </div>
             </div>
+
+            {/* Live Google Sheet Link Sync */}
+            {onSaveSheetUrl && (
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--ink-faint)]">
+                    Google Sheet Link (1-Tap Live Fetch)
+                  </label>
+                  {lastSync && (
+                    <span className="text-[11px] font-semibold text-[var(--emerald)]">Synced {lastSync}</span>
+                  )}
+                </div>
+                <div className="flex gap-2">
+                  <input
+                    value={urlInput}
+                    onChange={(e) => setUrlInput(e.target.value)}
+                    placeholder="https://docs.google.com/spreadsheets/d/..."
+                    className="ms-input flex-1 text-[12.5px]"
+                  />
+                  <button
+                    type="button"
+                    disabled={fetchingSheet || !urlInput.trim()}
+                    onClick={() => void handleFetchGoogleSheet()}
+                    className="h-11 px-3.5 rounded-[12px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 press"
+                    style={{ background: 'var(--ink)' }}
+                  >
+                    <RefreshCw className={`w-3.5 h-3.5 ${fetchingSheet ? 'animate-spin' : ''}`} />
+                    Fetch
+                  </button>
+                </div>
+                {sheetStatusMsg && (
+                  <div
+                    className="rounded-xl px-3 py-2 text-[12px] font-medium"
+                    style={{
+                      background: sheetStatusMsg.tone === 'ok' ? 'var(--emerald-wash)' : 'var(--clay-wash)',
+                      color: sheetStatusMsg.tone === 'ok' ? 'var(--emerald)' : 'var(--clay)'
+                    }}
+                  >
+                    {sheetStatusMsg.text}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {/* Format helper */}
+            <div className="s-tint-gold p-3.5 flex items-start gap-2.5 text-[12.5px] text-[var(--ink-soft)]">
+              <Info className="w-4 h-4 text-[var(--gold-deep)] shrink-0 mt-0.5" />
+              <div className="space-y-1">
+                <div className="font-semibold text-[var(--ink)]">
+                  {activeKind === 'customers'
+                    ? 'Columns: Name · Phone · Buffalo/Cow · Morning L · Evening L · Street'
+                    : 'Columns: Medicine · Form · Cause · Usage · Adult Dose · Calf Dose · Notes'}
+                </div>
+                <div className="text-[12px]">
+                  Or simply copy rows directly from Google Sheets / Excel and paste below.
+                </div>
+              </div>
+            </div>
+
+            {/* Mode + Copy Template */}
+            <div className="flex items-center justify-between gap-2">
+              <div
+                className="inline-flex rounded-[10px] p-1 gap-1"
+                style={{ background: 'var(--canvas-deep)' }}
+              >
+                {(['update', 'add'] as const).map((m) => (
+                  <button
+                    key={m}
+                    type="button"
+                    onClick={() => setMode(m)}
+                    className="px-3 h-8 rounded-[8px] text-[12px] font-semibold transition-all press"
+                    style={{
+                      background: mode === m ? 'var(--porcelain)' : 'transparent',
+                      color: mode === m ? 'var(--ink)' : 'var(--ink-soft)',
+                      boxShadow: mode === m ? '0 1px 2px rgba(28,38,30,0.08)' : 'none'
+                    }}
+                  >
+                    {m === 'update' ? 'Update Existing' : 'Add All'}
+                  </button>
+                ))}
+              </div>
+
+              <button
+                type="button"
+                onClick={handleCopyTemplate}
+                className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
+                style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink-soft)' }}
+              >
+                {copied ? <Check className="w-3.5 h-3.5 text-[var(--emerald)]" /> : <Copy className="w-3.5 h-3.5" />}
+                {copied ? 'Copied' : 'Copy Sample'}
+              </button>
+            </div>
+
+            {/* Paste Box */}
+            <textarea
+              value={rawText}
+              onChange={(e) => setRawText(e.target.value)}
+              rows={5}
+              placeholder={
+                activeKind === 'customers'
+                  ? 'Paste rows here...\nRamesh Goud\t9848011111\tBuffalo\t1.0\t0.5\tGandhi Nagar'
+                  : 'Paste medicine rows here...\nMelonex\tINJ_IM\tFever & pain\tIM 2-3 days\t15-20 ml\t3-5 ml'
+              }
+              className="w-full p-3.5 rounded-[14px] text-[13px] font-mono outline-none resize-none"
+              style={{
+                background: 'var(--porcelain)',
+                border: '1px solid var(--hairline)',
+                color: 'var(--ink)'
+              }}
+            />
+
+            {/* Live Preview */}
+            {validCount > 0 && (
+              <div className="s-card p-3.5 space-y-2.5">
+                <div className="text-[12px] font-semibold text-[var(--emerald)]">
+                  ✓ Ready to sync {validCount} {activeKind === 'customers' ? 'customers' : 'medicines'}
+                </div>
+                <div className="space-y-1.5 max-h-40 overflow-y-auto pr-0.5">
+                  {activeKind === 'customers'
+                    ? parsedCustomers.slice(0, 12).map((c, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
+                          style={{ background: 'var(--canvas)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--ink)] truncate">{c.name}</div>
+                            <div className="text-[11.5px] text-[var(--ink-soft)] truncate">
+                              {c.phone || 'No phone'} · {c.lane}
+                            </div>
+                          </div>
+                          <span className="font-semibold tabular text-[var(--emerald)] shrink-0">
+                            {c.morningRegular}M / {c.eveningRegular}E
+                          </span>
+                        </div>
+                      ))
+                    : parsedMedicines.slice(0, 12).map((m, idx) => (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
+                          style={{ background: 'var(--canvas)' }}
+                        >
+                          <div className="min-w-0">
+                            <div className="font-semibold text-[var(--ink)] truncate">{m.name}</div>
+                            <div className="text-[11.5px] text-[var(--ink-soft)] truncate">{m.cause}</div>
+                          </div>
+                          <span className="font-semibold text-[var(--emerald)] shrink-0 text-[12px]">
+                            {m.adultDose}
+                          </span>
+                        </div>
+                      ))}
+                  {validCount > 12 && (
+                    <div className="text-[11.5px] text-center text-[var(--ink-faint)] pt-1">
+                      +{validCount - 12} more rows included
+                    </div>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
         )}
       </div>

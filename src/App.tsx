@@ -1,6 +1,7 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
+  Clock,
   FileSpreadsheet,
   History,
   Home,
@@ -9,9 +10,10 @@ import {
   Milk,
   Moon,
   Settings,
+  Shield,
   Sun
 } from 'lucide-react';
-import type { TabId } from './types';
+import type { AccessRequest, SaasConfig, TabId } from './types';
 import { useFarmStore } from './store/useFarmStore';
 import { TodayView } from './components/TodayView';
 import { DeliveriesView } from './components/DeliveriesView';
@@ -22,7 +24,18 @@ import { SettingsAuditSheet } from './components/SettingsAuditSheet';
 import { YieldLogModal } from './components/YieldLogModal';
 import { PasteImportSheet, type ImportEntityKind } from './components/PasteImportSheet';
 import { InstallAppBanner } from './components/InstallAppBanner';
+import { AuthGateView } from './components/AuthGateView';
+import { AdminPanelSheet } from './components/AdminPanelSheet';
 import { usePWAInstall } from './hooks/usePWAInstall';
+import {
+  checkIsAdminEmail,
+  ensureInitialAccessRequest,
+  evaluateAccess,
+  loadLocalSaasConfig,
+  submitOwnerPaymentProof,
+  subscribeMyAccess,
+  subscribeSaasConfig
+} from './services/saasService';
 import { formatDateShort } from './utils/farmMath';
 
 export default function App() {
@@ -31,6 +44,16 @@ export default function App() {
   const [tab, setTab] = useState<TabId>('today');
   const [herdInitialSubTab, setHerdInitialSubTab] = useState<HerdSubTab | undefined>(undefined);
   const [moneyInitialSubTab, setMoneyInitialSubTab] = useState<MoneySubTab | undefined>(undefined);
+
+  // SaaS Multi-Tenant Auth, Trial, Approval & Admin State
+  const [saasConfig, setSaasConfig] = useState<SaasConfig>(loadLocalSaasConfig);
+  const [isAdmin, setIsAdmin] = useState(false);
+  const [accessRequest, setAccessRequest] = useState<AccessRequest | null>(null);
+  const [accessLoading, setAccessLoading] = useState(false);
+  const [demoMode, setDemoMode] = useState(false);
+  const [signingIn, setSigningIn] = useState(false);
+  const [adminOpen, setAdminOpen] = useState(false);
+  const [previewGate, setPreviewGate] = useState<'welcome' | 'gated' | null>(null);
 
   const [aiSheet, setAiSheet] = useState<{ open: boolean; mode: 'voice' | 'text' | 'camera' }>({
     open: false,
@@ -46,8 +69,135 @@ export default function App() {
     kind: 'customers'
   });
 
+  useEffect(() => {
+    const unsub = subscribeSaasConfig(setSaasConfig);
+    return unsub;
+  }, [store.firebaseReady]);
+
+  useEffect(() => {
+    if (!store.firebaseReady || !store.cloudUser) {
+      setIsAdmin(false);
+      setAccessRequest(null);
+      setAccessLoading(false);
+      return;
+    }
+
+    let cancelled = false;
+    setAccessLoading(true);
+    const user = store.cloudUser;
+
+    checkIsAdminEmail(user.email)
+      .then((adm) => {
+        if (!cancelled) setIsAdmin(adm);
+      })
+      .catch(() => {
+        if (!cancelled) setIsAdmin(false);
+      });
+
+    ensureInitialAccessRequest(user, saasConfig, store.data.settings.farmName).catch(() => {
+      // handled cleanly by live listener
+    });
+
+    const unsub = subscribeMyAccess(user.uid, (req) => {
+      if (cancelled) return;
+      setAccessRequest(req);
+      setAccessLoading(false);
+      if (req?.assignedSheetUrl && !store.data.settings.googleSheetUrl) {
+        store.updateSettings({ googleSheetUrl: req.assignedSheetUrl });
+      }
+    });
+
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [store.firebaseReady, store.cloudUser?.uid]);
+
+  const accessEval = evaluateAccess(accessRequest, isAdmin);
   const isMorning = store.activeSession === 'morning';
   const farmName = store.data.settings.farmName || 'MS Farms';
+
+  const handleGoogleSignIn = async () => {
+    setSigningIn(true);
+    try {
+      await store.connectGoogleCloud();
+      setDemoMode(false);
+      setPreviewGate(null);
+    } finally {
+      setSigningIn(false);
+    }
+  };
+
+  // Preview or Live Auth / Approval / Renewal Gate
+  const shouldShowWelcome = previewGate === 'welcome' || (store.firebaseReady && !store.cloudUser && !demoMode);
+  const shouldShowGated =
+    previewGate === 'gated' ||
+    (store.firebaseReady && Boolean(store.cloudUser) && !accessLoading && !accessEval.active);
+
+  if (shouldShowWelcome || shouldShowGated) {
+    return (
+      <div className="relative">
+        {previewGate && (
+          <div className="fixed top-3 right-3 z-50">
+            <button
+              type="button"
+              onClick={() => setPreviewGate(null)}
+              className="h-9 px-3.5 rounded-full text-[12px] font-semibold text-[#FFFDF9] press"
+              style={{ background: 'var(--ink)', boxShadow: '0 6px 16px rgba(23,34,26,0.28)' }}
+            >
+              ← Exit Preview
+            </button>
+          </div>
+        )}
+        <AuthGateView
+          mode={shouldShowWelcome ? 'welcome' : 'gated'}
+          firebaseReady={store.firebaseReady}
+          saasConfig={saasConfig}
+          accessRequest={
+            previewGate === 'gated'
+              ? {
+                  uid: 'preview-user',
+                  email: 'farmer@gmail.com',
+                  displayName: 'Demo Farm Owner',
+                  farmName: farmName,
+                  phone: '9848012345',
+                  status: 'pending',
+                  plan: 'trial',
+                  createdAt: new Date().toISOString(),
+                  expiresAtMs: Date.now() - 1000,
+                  updatedAt: new Date().toISOString()
+                }
+              : accessRequest
+          }
+          evaluation={
+            previewGate === 'gated'
+              ? { active: false, reason: 'expired', daysLeft: 0 }
+              : accessEval
+          }
+          userEmail={store.cloudUser?.email || 'farmer@gmail.com'}
+          userName={store.cloudUser?.displayName || farmName}
+          signingIn={signingIn}
+          onSignInGoogle={handleGoogleSignIn}
+          onEnterDemo={() => {
+            setPreviewGate(null);
+            setDemoMode(true);
+          }}
+          onSubmitPaymentProof={async (input) => {
+            if (previewGate === 'gated' || !store.cloudUser) {
+              store.showToast('Preview mode: UTR proof saved (connect Firebase for live approval)');
+              return;
+            }
+            await submitOwnerPaymentProof(store.cloudUser.uid, input);
+          }}
+          onSignOut={async () => {
+            setPreviewGate(null);
+            await store.disconnectGoogleCloud();
+          }}
+          onShowToast={(msg) => store.showToast(msg)}
+        />
+      </div>
+    );
+  }
 
   return (
     <div className="min-h-screen flex justify-center" style={{ background: 'var(--canvas)' }}>
@@ -99,6 +249,22 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
+              {isAdmin && (
+                <button
+                  onClick={() => setAdminOpen(true)}
+                  className="h-9 px-2.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 press"
+                  style={{
+                    background: 'var(--gold-wash)',
+                    border: '1px solid rgba(229,163,43,0.45)',
+                    color: 'var(--gold-deep)'
+                  }}
+                  title="Founder Admin Console"
+                >
+                  <Shield className="w-3.5 h-3.5" />
+                  <span>Admin</span>
+                </button>
+              )}
+
               <button
                 onClick={() => setSheetModal({ open: true, kind: 'customers' })}
                 className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 press"
@@ -107,7 +273,7 @@ export default function App() {
                   border: '1px solid var(--hairline)',
                   color: 'var(--emerald)'
                 }}
-                title="Google Sheet Sync"
+                title="Quick Import & Sheet Sync"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Sheet</span>
@@ -167,6 +333,42 @@ export default function App() {
             if (outcome === 'accepted') store.showToast('MS Farms app installed! ✓');
           }}
         />
+
+        {/* Demo Mode or Active Trial Countdown Pill */}
+        {store.firebaseReady && !store.cloudUser && demoMode && (
+          <div className="px-4 pt-2.5">
+            <div className="s-tint-gold px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]">
+              <span className="font-medium text-[var(--ink)]">Live Demo Mode (sample data)</span>
+              <button
+                type="button"
+                onClick={() => setDemoMode(false)}
+                className="px-2.5 py-1 rounded-lg font-semibold text-[#FFFDF9] press"
+                style={{ background: 'var(--ink)' }}
+              >
+                Start Free Trial
+              </button>
+            </div>
+          </div>
+        )}
+
+        {store.firebaseReady && store.cloudUser && accessEval.reason === 'trial' && (
+          <div className="px-4 pt-2.5">
+            <div className="s-tint-gold px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--gold-deep)]">
+                <Clock className="w-3.5 h-3.5" />
+                Free Trial · {accessEval.daysLeft} day{accessEval.daysLeft === 1 ? '' : 's'} left
+              </span>
+              <button
+                type="button"
+                onClick={() => setPreviewGate('gated')}
+                className="px-2.5 py-1 rounded-lg font-semibold text-[#FFFDF9] press"
+                style={{ background: 'var(--emerald)' }}
+              >
+                Upgrade (₹{saasConfig.monthlyPrice})
+              </button>
+            </div>
+          </div>
+        )}
 
         {/* Active Screen */}
         <main className="flex-1 px-4 pt-3.5 pb-[108px]">
@@ -357,10 +559,19 @@ export default function App() {
           syncStatus={store.syncStatus}
           isAppInstalled={pwa.isInstalled}
           canNativeInstall={pwa.canNativeInstall}
+          isAdmin={isAdmin}
           onInstallApp={async () => {
             setSettingsSheet((s) => ({ ...s, open: false }));
             const outcome = await pwa.triggerInstall();
             if (outcome === 'accepted') store.showToast('MS Farms app installed! ✓');
+          }}
+          onOpenAdminPanel={() => {
+            setSettingsSheet((s) => ({ ...s, open: false }));
+            setAdminOpen(true);
+          }}
+          onPreviewAuthGate={(mode) => {
+            setSettingsSheet((s) => ({ ...s, open: false }));
+            setPreviewGate(mode);
           }}
           onClose={() => setSettingsSheet((s) => ({ ...s, open: false }))}
           onUpdateSettings={store.updateSettings}
@@ -377,6 +588,16 @@ export default function App() {
           onShowToast={(msg) => store.showToast(msg)}
         />
 
+        <AdminPanelSheet
+          open={adminOpen}
+          isLiveCloud={store.firebaseReady && isAdmin}
+          currentAdminEmail={store.cloudUser?.email || 'founder@gmail.com'}
+          saasConfig={saasConfig}
+          onConfigUpdated={setSaasConfig}
+          onClose={() => setAdminOpen(false)}
+          onShowToast={(msg) => store.showToast(msg)}
+        />
+
         <YieldLogModal
           open={yieldModalOpen}
           data={store.data}
@@ -389,8 +610,10 @@ export default function App() {
         <PasteImportSheet
           open={sheetModal.open}
           kind={sheetModal.kind}
-          sheetUrl={store.data.settings.googleSheetUrl || ''}
+          sheetUrl={store.data.settings.googleSheetUrl || accessRequest?.assignedSheetUrl || ''}
           lastSync={store.data.settings.googleSheetLastSync || ''}
+          masterSheetCopyUrl={saasConfig.masterSheetCopyUrl}
+          geminiApiKey={store.data.settings.geminiApiKey}
           onSaveSheetUrl={(url) => store.updateSettings({ googleSheetUrl: url })}
           onClose={() => setSheetModal((s) => ({ ...s, open: false }))}
           onImportCustomers={store.upsertCustomersBatch}

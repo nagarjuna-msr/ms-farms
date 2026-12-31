@@ -23,12 +23,15 @@ ms-farms/
     ├── store/useFarmStore.ts       # Local-first state hook, undoable audit log, Firebase sync
     ├── hooks/usePWAInstall.ts      # Captures beforeinstallprompt, standalone & iOS/WhatsApp detection
     ├── services/
-    │   ├── aiService.ts            # 4-Lane Decision-2 router, Pure Insight, 16-medicine ₹0 lookup
-    │   └── firebaseSync.ts         # Optional Google Sign-In & Firestore pull/push
+    │   ├── aiService.ts            # 4-Lane Decision-2 router, Pure Insight, Register Photo OCR, ₹0 Meds
+    │   ├── saasService.ts          # Multi-tenant access/trial gate, live variable pricing, Admin approvals, Sheet fetch
+    │   └── firebaseSync.ts         # Google Sign-In & Firestore pull/push
     └── components/
         ├── ModalSheet.tsx          # Portal-based bottom-sheet primitive (`createPortal` + iOS scroll lock)
         ├── UIPrimitives.tsx        # Shared `UnderlineTabs` & horizontal `ChipRail` navigation controls
         ├── InstallAppBanner.tsx    # 1-tap PWA Install Banner + Android/iOS/WhatsApp Install Guide sheet
+        ├── AuthGateView.tsx        # Welcome Screen (7-Day Trial + Live Demo) & UPI Payment/Approval Gate
+        ├── AdminPanelSheet.tsx     # Founder Console: 1-tap Approve/Extend/Pause, live variable pricing, Sheet link
         ├── TodayView.tsx           # Dark Espresso Hero (yield ring + live balance), stat strip, Quick Close
         ├── DeliveriesView.tsx      # Airy 76px delivery rows, horizontal ChipRail & Customer Edit Drawer
         ├── HerdView.tsx            # 4 sub-tabs: Flat Cattle (Reschedule/Batch) | 16 Meds | Deworm | Calving
