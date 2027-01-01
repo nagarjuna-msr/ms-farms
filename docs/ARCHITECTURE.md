@@ -24,6 +24,7 @@ ms-farms/
     │   └── sheetParser.ts          # Header-aware & smart-heuristic Customers/Medicines parser + Sheet URL resolver
     ├── store/useFarmStore.ts       # Local-first state hook, undoable audit log, Firebase sync
     ├── hooks/usePWAInstall.ts      # Captures beforeinstallprompt, standalone & iOS/WhatsApp detection
+    ├── voice-guide/                # Open-source MIT zero-blur Voice Guide engine (AudioEngine, Beacon, Mini-Player)
     ├── services/
     │   ├── aiService.ts            # 4-Lane Decision-2 router, Pure Insight, Register Photo OCR, ₹0 Meds
     │   ├── saasService.ts          # Multi-tenant access/trial gate, live variable pricing, Admin approvals, Sheet fetch

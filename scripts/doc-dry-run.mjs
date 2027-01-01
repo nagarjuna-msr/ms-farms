@@ -77,9 +77,11 @@ const symbolChecks = [
   { file: 'src/types.ts', symbols: ['FarmData', 'Customer', 'Animal', 'AnimalSchedule', 'Medicine', 'IncomeEntry', 'SavedSessionSheet', 'BillSentStatus', 'RouterLane', 'PROTOCOL_DEFAULTS'] },
   { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
   { file: 'src/utils/sheetParser.ts', symbols: ['parseCustomersTable', 'parseMedicinesTable', 'mergeCustomersBatch', 'normalizeIndianPhone', 'resolveGoogleSheetCsvUrl', 'detectDelimiter', 'splitRow'] },
-  { file: 'src/data/guidedDemos.ts', symbols: ['GUIDED_DEMOS'] },
-  { file: 'src/components/GuidedDemosSheet.tsx', symbols: ['GuidedDemosSheet', 'Interactive Guides'] },
-  { file: 'src/components/GuidedTourOverlay.tsx', symbols: ['GuidedTourOverlay', 'createPortal'] },
+  { file: 'src/data/guidedDemos.ts', symbols: ['GUIDED_DEMOS', 'GUIDE_CATEGORIES'] },
+  { file: 'src/voice-guide/audioEngine.ts', symbols: ['VoiceGuideAudioEngine'] },
+  { file: 'src/voice-guide/VoiceGuideBeacon.tsx', symbols: ['VoiceGuideBeacon', 'createPortal'] },
+  { file: 'src/voice-guide/VoiceGuidePlayer.tsx', symbols: ['VoiceGuidePlayer', 'createPortal'] },
+  { file: 'src/voice-guide/VoiceGuideCatalogSheet.tsx', symbols: ['VoiceGuideCatalogSheet', 'Voice Help Guides'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
   { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'deleteCustomer', 'clearSelectiveData', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'extractCustomersFromPhoto', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
@@ -133,13 +135,24 @@ check('CSS regression guard: src/index.css never uses transform: translateY(0) i
   assert(!/transform\s*:\s*translateY\(0\)/.test(css), 'Found transform: translateY(0) in src/index.css which traps fixed modals!');
 });
 
-check('Portal guard: all fixed inset-0 overlays live only in ModalSheet.tsx, AISheet.tsx & GuidedTourOverlay.tsx', () => {
+check('Portal guard: all fixed inset-0 overlays live only in ModalSheet.tsx & AISheet.tsx', () => {
   const compDir = path.join(ROOT, 'src/components');
   for (const f of fs.readdirSync(compDir)) {
     if (!f.endsWith('.tsx')) continue;
-    if (f === 'ModalSheet.tsx' || f === 'AISheet.tsx' || f === 'GuidedTourOverlay.tsx') continue;
+    if (f === 'ModalSheet.tsx' || f === 'AISheet.tsx') continue;
     const txt = fs.readFileSync(path.join(compDir, f), 'utf8');
     assert(!txt.includes('fixed inset-0'), `Non-portal fixed inset-0 modal found in src/components/${f}`);
+  }
+});
+
+check('Voice Guide audio assets: every audioSrc in guidedDemos.ts exists as a valid MP3 in public/guides-audio/', () => {
+  const demosText = fs.readFileSync(path.join(ROOT, 'src/data/guidedDemos.ts'), 'utf8');
+  const matches = [...demosText.matchAll(/audioSrc:\s*'([^']+)'/g)].map((m) => m[1]);
+  assert(matches.length >= 22, `Expected >= 22 audioSrc entries, got ${matches.length}`);
+  for (const rel of matches) {
+    const full = path.join(ROOT, 'public', rel);
+    assert(fs.existsSync(full), `Missing generated voiceover MP3: public/${rel}`);
+    assert(fs.statSync(full).size > 10000, `Voiceover MP3 looks empty/corrupt: public/${rel}`);
   }
 });
 

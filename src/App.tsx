@@ -26,9 +26,13 @@ import { PasteImportSheet, type ImportEntityKind, type ImportMethodTab } from '.
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { AuthGateView } from './components/AuthGateView';
 import { AdminPanelSheet } from './components/AdminPanelSheet';
-import { GuidedDemosSheet } from './components/GuidedDemosSheet';
-import { GuidedTourOverlay } from './components/GuidedTourOverlay';
-import type { GuidedDemo } from './data/guidedDemos';
+import {
+  VoiceGuideCatalogSheet,
+  VoiceGuidePlayer,
+  type VoiceGuide,
+  type VoiceGuideMode
+} from './voice-guide';
+import { GUIDED_DEMOS, GUIDE_CATEGORIES, type MSFarmsGuideAction } from './data/guidedDemos';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
   checkIsAdminEmail,
@@ -77,27 +81,33 @@ export default function App() {
     method: 'link'
   });
   const [demosSheetOpen, setDemosSheetOpen] = useState(false);
-  const [activeTour, setActiveTour] = useState<{ demo: GuidedDemo; stepIndex: number } | null>(null);
+  const [guideMode, setGuideMode] = useState<VoiceGuideMode>('auto');
+  const [activeTour, setActiveTour] = useState<{
+    guide: VoiceGuide<MSFarmsGuideAction>;
+    stepIndex: number;
+  } | null>(null);
 
-  const applyTourStep = React.useCallback((demo: GuidedDemo, idx: number) => {
-    const step = demo.steps[idx];
+  const applyTourStep = React.useCallback((guide: VoiceGuide<MSFarmsGuideAction>, idx: number) => {
+    const step = guide.steps[idx];
     if (!step) return;
-    setTab(step.tab);
-    if (step.tab === 'herd' && step.subTab) setHerdInitialSubTab(step.subTab as HerdSubTab);
-    if (step.tab === 'money' && step.subTab) setMoneyInitialSubTab(step.subTab as MoneySubTab);
+    const act = step.action;
+    if (act) {
+      setTab(act.tab);
+      if (act.tab === 'herd' && act.subTab) setHerdInitialSubTab(act.subTab as HerdSubTab);
+      if (act.tab === 'money' && act.subTab) setMoneyInitialSubTab(act.subTab as MoneySubTab);
 
-    // Sync modal visibility cleanly for the tour step
-    setYieldModalOpen(step.openModal === 'yield');
-    setAiSheet((prev) => ({ ...prev, open: step.openModal === 'ai', mode: 'voice' }));
-    setSettingsSheet((prev) => ({ ...prev, open: step.openModal === 'settings', tab: 'settings' }));
-    if (step.openModal === 'sheet-link' || step.openModal === 'sheet-paste' || step.openModal === 'sheet-photo') {
-      const m: ImportMethodTab =
-        step.openModal === 'sheet-photo' ? 'photo' : step.openModal === 'sheet-paste' ? 'paste' : 'link';
-      setSheetModal({ open: true, kind: 'customers', method: m });
-    } else {
-      setSheetModal((s) => ({ ...s, open: false }));
+      setYieldModalOpen(act.openModal === 'yield');
+      setAiSheet((prev) => ({ ...prev, open: act.openModal === 'ai', mode: 'voice' }));
+      setSettingsSheet((prev) => ({ ...prev, open: act.openModal === 'settings', tab: 'settings' }));
+      if (act.openModal === 'sheet-link' || act.openModal === 'sheet-paste' || act.openModal === 'sheet-photo') {
+        const m: ImportMethodTab =
+          act.openModal === 'sheet-photo' ? 'photo' : act.openModal === 'sheet-paste' ? 'paste' : 'link';
+        setSheetModal({ open: true, kind: 'customers', method: m });
+      } else {
+        setSheetModal((s) => ({ ...s, open: false }));
+      }
     }
-    setActiveTour({ demo, stepIndex: idx });
+    setActiveTour({ guide, stepIndex: idx });
   }, []);
 
   const exitTour = React.useCallback(() => {
@@ -683,19 +693,29 @@ export default function App() {
           onShowToast={(msg) => store.showToast(msg)}
         />
 
-        <GuidedDemosSheet
+        <VoiceGuideCatalogSheet
           open={demosSheetOpen}
+          guides={GUIDED_DEMOS}
+          categories={GUIDE_CATEGORIES}
+          defaultMode={guideMode}
+          onDefaultModeChange={setGuideMode}
           onClose={() => setDemosSheetOpen(false)}
-          onStartDemo={(demo) => applyTourStep(demo, 0)}
+          onSelectGuide={(guide, chosenMode) => {
+            setGuideMode(chosenMode);
+            applyTourStep(guide, 0);
+          }}
         />
 
-        <GuidedTourOverlay
-          demo={activeTour?.demo || null}
+        <VoiceGuidePlayer
+          guide={activeTour?.guide || null}
           stepIndex={activeTour?.stepIndex || 0}
+          mode={guideMode}
+          modalOpen={sheetModal.open || aiSheet.open || yieldModalOpen || settingsSheet.open}
+          onModeChange={setGuideMode}
           onStepChange={(idx) => {
-            if (activeTour) applyTourStep(activeTour.demo, idx);
+            if (activeTour) applyTourStep(activeTour.guide, idx);
           }}
-          onExit={exitTour}
+          onClose={exitTour}
         />
 
         <AdminPanelSheet
