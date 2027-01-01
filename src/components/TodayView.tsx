@@ -3,8 +3,10 @@ import {
   AlertCircle,
   BellRing,
   Calendar,
+  Camera,
   ChevronDown,
   ChevronRight,
+  FileSpreadsheet,
   Mic,
   Plus
 } from 'lucide-react';
@@ -26,6 +28,7 @@ interface TodayViewProps {
   onNavigateTab: (tab: 'deliveries' | 'herd' | 'money', subTab?: string) => void;
   onOpenAI: (mode: 'voice' | 'text' | 'camera') => void;
   onOpenYieldLog: () => void;
+  onOpenSheetSync: () => void;
   onRestoreCustomer: (customerId: string) => void;
   onCloseSession: () => void;
 }
@@ -38,6 +41,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onNavigateTab,
   onOpenAI,
   onOpenYieldLog,
+  onOpenSheetSync,
   onRestoreCustomer,
   onCloseSession
 }) => {
@@ -96,6 +100,50 @@ export const TodayView: React.FC<TodayViewProps> = ({
 
   return (
     <div className="space-y-4 anim-in">
+      {/* 60-Second Self-Explanatory First-Time Setup Card (Only when farm has 0 customers) */}
+      {data.customers.length === 0 && (
+        <section className="s-card p-5 space-y-3.5">
+          <div className="space-y-1">
+            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--emerald)]">
+              Quick Setup · Step 1 of 1
+            </div>
+            <h2 className="font-serif-display text-[20px] font-semibold text-[var(--ink)] leading-snug">
+              Bring your customer list in 60 seconds
+            </h2>
+            <p className="text-[13px] text-[var(--ink-soft)] leading-relaxed">
+              No need to type 75 homes manually — connect a Google Sheet or snap a photo of your milk notebook.
+            </p>
+          </div>
+          <div className="grid grid-cols-2 gap-2.5">
+            <button
+              type="button"
+              onClick={onOpenSheetSync}
+              className="h-11 px-3 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+              style={{ background: 'var(--emerald)' }}
+            >
+              <FileSpreadsheet className="w-4 h-4" />
+              Google Sheet
+            </button>
+            <button
+              type="button"
+              onClick={onOpenSheetSync}
+              className="h-11 px-3 rounded-[12px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+              style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+            >
+              <Camera className="w-4 h-4 text-[var(--ink-soft)]" />
+              Notebook Photo
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => onNavigateTab('deliveries')}
+            className="text-[12.5px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] press"
+          >
+            Or add customers one by one →
+          </button>
+        </section>
+      )}
+
       {/* L2 DARK FOREST-ESPRESSO HERO CARD (One Hero Per Screen) */}
       <section className="s-hero p-5 space-y-4">
         {/* Top Row: Session Date + Log Yield Pill */}

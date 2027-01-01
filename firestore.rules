@@ -101,6 +101,7 @@ rules_version = '2';
 //   - settings: map (required, strict schema) - Farm settings:
 //       - farmName: string (optional, max 80 chars)
 //       - upiId: string (optional, max 100 chars)
+//       - upiPhone: string (optional, max 30 chars)
 //       - googleSheetUrl: string (optional, empty or http(s) URL, max 512 chars)
 //       - googleSheetLastSync: string (optional, max 60 chars)
 //       - sheds: map (required, keys: 'shed1', 'shed2')
@@ -415,6 +416,7 @@ service cloud.firestore {
         settings.keys().hasOnly([
           'farmName',
           'upiId',
+          'upiPhone',
           'googleSheetUrl',
           'googleSheetLastSync',
           'sheds',
@@ -430,6 +432,8 @@ service cloud.firestore {
           (settings.farmName is string && settings.farmName.size() <= 80)) &&
         (!('upiId' in settings) || settings.upiId == null ||
           (settings.upiId is string && settings.upiId.size() <= 100)) &&
+        (!('upiPhone' in settings) || settings.upiPhone == null ||
+          (settings.upiPhone is string && settings.upiPhone.size() <= 30)) &&
         (!('googleSheetUrl' in settings) || settings.googleSheetUrl == null ||
           (settings.googleSheetUrl is string && settings.googleSheetUrl.size() <= 512 &&
             (settings.googleSheetUrl == '' || isValidUrl(settings.googleSheetUrl)))) &&

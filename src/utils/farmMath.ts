@@ -541,30 +541,36 @@ export function getHerdVaccineSummary(data: FarmData, shedFilter: ShedFilter = '
   return { totalCattle: herd.length, overdue, due, alertTotal: overdue + due };
 }
 
+export function formatMonthShortLabel(monthISO: string): string {
+  const [y, m] = monthISO.split('-').map(Number);
+  const d = new Date(y, (m || 1) - 1, 1);
+  return d.toLocaleDateString('en-IN', { month: 'short', year: 'numeric' });
+}
+
 export function buildWhatsAppBillText(
   data: FarmData,
   customer: Customer,
   monthISO: string
 ): string {
   const bill = getCustomerMonthlyBill(data, customer, monthISO);
-  const farmName = data.settings.farmName || 'MS Farms';
+  const farmName = (data.settings.farmName || 'MS Farms').trim();
   const milkLabel = customer.milkType === 'buffalo' ? 'Buffalo Milk' : 'Cow Milk';
-  const upi = data.settings.upiId?.trim();
+  const upi = data.settings.upiId?.trim() || '';
+  const upiPhone = data.settings.upiPhone?.trim() || '';
+  const paymentLine = [upi, upiPhone].filter(Boolean).join(' , ');
 
   return [
-    `*${farmName} — Monthly Milk Bill*`,
-    `Month: ${formatMonthLabel(monthISO)}`,
-    `Customer: ${customer.name} (${customer.lane})`,
-    `Milk: ${milkLabel} (₹${bill.rate}/L)`,
-    `Regular: ${customer.morningRegular}L (M) + ${customer.eveningRegular}L (E)`,
-    `Total Delivered: ${bill.totalLiters} L (${bill.daysCount} days)`,
-    bill.offSessions > 0 ? `Off Sessions Deducted: ${bill.offSessions}` : null,
-    `Monthly Total: ${formatINR(bill.totalAmount)}`,
-    bill.paidAmount > 0 ? `Paid: ${formatINR(bill.paidAmount)}` : null,
-    `*Balance Due: ${formatINR(bill.balanceDue)}*`,
-    upi ? `UPI / PhonePe: ${upi}` : null,
+    `${farmName}`,
+    `Month : ${formatMonthShortLabel(monthISO)}`,
+    `Customer : ${customer.name}`,
+    `Milk : ${milkLabel}`,
+    `Total Delivered : ${bill.totalLiters} Liters`,
+    `Monthly Total : ${bill.totalAmount}`,
+    bill.paidAmount > 0 && bill.balanceDue > 0 ? `Paid : ${bill.paidAmount}` : null,
+    bill.paidAmount > 0 && bill.balanceDue > 0 ? `Balance Due : ${bill.balanceDue}` : null,
+    paymentLine ? `UPI / PhonePe : ${paymentLine}` : null,
     ``,
-    `Thank you! — ${farmName}`
+    `THANK YOU ! - ${farmName.toUpperCase()}`
   ]
     .filter((x) => x !== null)
     .join('\n');

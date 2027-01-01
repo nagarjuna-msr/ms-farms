@@ -3,12 +3,8 @@ import {
   Check,
   FileSpreadsheet,
   MessageCircle,
-  PauseCircle,
   Plus,
-  Shield,
-  Sparkles,
-  Trash2,
-  UserCheck
+  Trash2
 } from 'lucide-react';
 import type { AccessRequest, AdminRecord, SaasConfig } from '../types';
 import {
@@ -34,14 +30,16 @@ interface AdminPanelSheetProps {
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000;
-
-type FarmFilter = 'pending' | 'trial' | 'approved' | 'expired' | 'all';
+type FarmFilter = 'all' | 'pending' | 'trial' | 'approved' | 'expired';
 
 function formatExpiry(req: AccessRequest): string {
-  if (req.plan === 'lifetime' && req.status === 'approved') return 'Lifetime Access';
-  if (!req.expiresAtMs) return 'Not activated';
-  const d = new Date(req.expiresAtMs);
-  return d.toLocaleDateString('en-IN', { day: 'numeric', month: 'short', year: 'numeric' });
+  if (req.plan === 'lifetime' && req.status === 'approved') return 'Lifetime';
+  if (!req.expiresAtMs) return 'Not active';
+  return new Date(req.expiresAtMs).toLocaleDateString('en-IN', {
+    day: 'numeric',
+    month: 'short',
+    year: 'numeric'
+  });
 }
 
 export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
@@ -59,11 +57,9 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
   const [sheetDrafts, setSheetDrafts] = useState<Record<string, string>>({});
   const [savingUid, setSavingUid] = useState<string | null>(null);
 
-  // Editable variable pricing & SaaS config
   const [cfgDraft, setCfgDraft] = useState<SaasConfig>(saasConfig);
   const [savingCfg, setSavingCfg] = useState(false);
 
-  // Co-admins list (live Firestore only)
   const [admins, setAdmins] = useState<AdminRecord[]>([]);
   const [newAdminEmail, setNewAdminEmail] = useState('');
 
@@ -135,7 +131,6 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
         onShowToast(`Approved ${req.farmName} (+${addDays} days) ✓`);
       }
       if (!isLiveCloud) {
-        // Refresh local demo list
         subscribeAllAccessRequests(setRequests)();
       }
     } catch (err) {
@@ -150,7 +145,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
     setSavingUid(req.uid);
     try {
       await adminUpdateFarmAccess(req.uid, { assignedSheetUrl: url });
-      onShowToast(`Dedicated Sheet linked for ${req.farmName} ✓`);
+      onShowToast(`Sheet linked for ${req.farmName} ✓`);
       if (!isLiveCloud) subscribeAllAccessRequests(setRequests)();
     } catch (err) {
       onShowToast(err instanceof Error ? err.message : 'Could not save sheet URL');
@@ -164,7 +159,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
     try {
       await saveSaasConfig(cfgDraft);
       onConfigUpdated(cfgDraft);
-      onShowToast('Live pricing & SaaS settings saved ✓');
+      onShowToast('Live pricing & setup updated ✓');
     } catch (err) {
       onShowToast(err instanceof Error ? err.message : 'Could not save config');
     } finally {
@@ -192,16 +187,9 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
     <ModalSheet
       open={open}
       onClose={onClose}
-      title="Founder Admin Console"
-      subtitle={isLiveCloud ? `Live Firestore · ${currentAdminEmail}` : 'Demo Preview Mode (connect Firebase to go live)'}
-      headerLeft={
-        <span
-          className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0"
-          style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-        >
-          <Shield className="w-5 h-5" />
-        </span>
-      }
+      title="Founder Console"
+      subtitle={isLiveCloud ? currentAdminEmail : 'Demo Preview Mode'}
+      maxHeightClass="h-[92dvh]"
       footer={
         tab === 'pricing' ? (
           <button
@@ -209,18 +197,55 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
             disabled={savingCfg}
             onClick={() => void handleSaveConfig()}
             className="w-full h-11 rounded-[12px] text-[14.5px] font-semibold text-[#FFFDF9] press disabled:opacity-60"
-            style={{ background: 'var(--emerald)' }}
+            style={{ background: '#18241C' }}
           >
-            {savingCfg ? 'Saving...' : 'Save Live Pricing & Setup'}
+            {savingCfg ? 'Saving...' : 'Save Live Settings'}
           </button>
         ) : undefined
       }
     >
       <div className="space-y-4">
+        {/* Clean 3-Column Monochrome KPI Strip */}
+        <div
+          className="rounded-2xl grid grid-cols-3 divide-x text-center py-3"
+          style={{
+            background: 'var(--porcelain)',
+            border: '1px solid var(--hairline)'
+          }}
+        >
+          <div className="px-2">
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+              Farms
+            </div>
+            <div className="font-serif-display text-[22px] font-semibold tabular text-[var(--ink)] mt-0.5">
+              {counts.all}
+            </div>
+          </div>
+          <div className="px-2" style={{ borderColor: 'var(--hairline)' }}>
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+              Pending
+            </div>
+            <div
+              className="font-serif-display text-[22px] font-semibold tabular mt-0.5"
+              style={{ color: counts.pending > 0 ? 'var(--clay)' : 'var(--ink)' }}
+            >
+              {counts.pending}
+            </div>
+          </div>
+          <div className="px-2" style={{ borderColor: 'var(--hairline)' }}>
+            <div className="text-[10.5px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+              Active
+            </div>
+            <div className="font-serif-display text-[22px] font-semibold tabular text-[var(--emerald)] mt-0.5">
+              {counts.approved + counts.trial}
+            </div>
+          </div>
+        </div>
+
         <UnderlineTabs
           items={[
-            { id: 'farms', label: 'Farms & Approvals', count: counts.pending || counts.all },
-            { id: 'pricing', label: 'Pricing & Setup' }
+            { id: 'farms', label: 'Farms & Access', count: counts.all },
+            { id: 'pricing', label: 'Plans & Setup' }
           ]}
           activeId={tab}
           onChange={setTab}
@@ -230,19 +255,19 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
           <div className="space-y-3.5">
             <ChipRail
               items={[
-                { id: 'all', label: 'All Farms', count: counts.all },
+                { id: 'all', label: 'All', count: counts.all },
                 { id: 'pending', label: 'Pending', count: counts.pending, tone: counts.pending > 0 ? 'danger' : 'default' },
-                { id: 'trial', label: 'Trial', count: counts.trial, tone: 'warn' },
-                { id: 'approved', label: 'Active', count: counts.approved },
-                { id: 'expired', label: 'Expired / Paused', count: counts.expired }
+                { id: 'trial', label: 'Trial', count: counts.trial },
+                { id: 'approved', label: 'Paid', count: counts.approved },
+                { id: 'expired', label: 'Paused / Expired', count: counts.expired }
               ]}
               activeId={filter}
               onChange={(id) => setFilter(id as FarmFilter)}
             />
 
             {filteredRequests.length === 0 ? (
-              <div className="s-card p-6 text-center text-[13px] text-[var(--ink-soft)]">
-                No farms in this category yet.
+              <div className="s-card p-7 text-center text-[13px] text-[var(--ink-soft)]">
+                No farms in this view yet.
               </div>
             ) : (
               <div className="space-y-3">
@@ -251,14 +276,26 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                   const isBusy = savingUid === req.uid;
                   const sheetVal = sheetDrafts[req.uid] ?? req.assignedSheetUrl ?? '';
                   const waPhone = req.phone.replace(/\D/g, '');
-                  const badgeStyle =
+                  const dotColor =
                     ev.reason === 'approved'
-                      ? { bg: 'var(--emerald-wash)', fg: 'var(--emerald)', label: req.plan === 'lifetime' ? 'Lifetime' : `Active · ${ev.daysLeft}d` }
+                      ? 'var(--emerald)'
                       : ev.reason === 'trial'
-                        ? { bg: 'var(--gold-wash)', fg: 'var(--gold-deep)', label: `Trial · ${ev.daysLeft}d left` }
+                        ? '#C88918'
                         : ev.reason === 'pending'
-                          ? { bg: 'var(--clay-wash)', fg: 'var(--clay)', label: 'Pending Approval' }
-                          : { bg: 'var(--canvas-deep)', fg: 'var(--ink-soft)', label: ev.reason === 'suspended' ? 'Paused' : 'Expired' };
+                          ? 'var(--clay)'
+                          : 'var(--ink-faint)';
+                  const statusLabel =
+                    ev.reason === 'approved'
+                      ? req.plan === 'lifetime'
+                        ? 'Lifetime'
+                        : `Active · ${ev.daysLeft}d`
+                      : ev.reason === 'trial'
+                        ? `Trial · ${ev.daysLeft}d`
+                        : ev.reason === 'pending'
+                          ? 'Pending'
+                          : ev.reason === 'suspended'
+                            ? 'Paused'
+                            : 'Expired';
 
                   return (
                     <div key={req.uid} className="s-card p-4 space-y-3">
@@ -269,24 +306,31 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                             {req.displayName} · {req.email}
                           </div>
                           <div className="text-[11.5px] text-[var(--ink-faint)] mt-0.5 tabular">
-                            {req.phone ? `📞 ${req.phone} · ` : ''}Valid till: {formatExpiry(req)}
+                            {req.phone ? `${req.phone} · ` : ''}Valid till {formatExpiry(req)}
                           </div>
                         </div>
+
                         <span
-                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0"
-                          style={{ background: badgeStyle.bg, color: badgeStyle.fg }}
+                          className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11.5px] font-semibold shrink-0"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                         >
-                          {badgeStyle.label}
+                          <span className="w-1.5 h-1.5 rounded-full" style={{ background: dotColor }} />
+                          {statusLabel}
                         </span>
                       </div>
 
-                      {/* Payment Proof / UTR if submitted */}
+                      {/* Payment Proof Bar */}
                       {req.paymentUtr && (
-                        <div className="s-tint-gold px-3 py-2 flex items-center justify-between gap-2 text-[12px]">
+                        <div
+                          className="rounded-xl px-3 py-2 flex items-center justify-between gap-2 text-[12px]"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                        >
                           <div className="min-w-0">
-                            <span className="font-semibold text-[var(--ink)]">UPI UTR: </span>
-                            <span className="font-bold tabular text-[var(--gold-deep)]">{req.paymentUtr}</span>
-                            {req.paymentNote && <div className="text-[11px] text-[var(--ink-soft)] truncate">{req.paymentNote}</div>}
+                            <span className="text-[var(--ink-soft)]">UTR </span>
+                            <span className="font-semibold tabular text-[var(--ink)]">{req.paymentUtr}</span>
+                            {req.paymentNote && (
+                              <div className="text-[11px] text-[var(--ink-faint)] truncate">{req.paymentNote}</div>
+                            )}
                           </div>
                           {waPhone && (
                             <a
@@ -294,7 +338,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                               target="_blank"
                               rel="noopener noreferrer"
                               className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 press"
-                              style={{ background: 'var(--emerald)', color: '#FFFDF9' }}
+                              style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
                               title="Message on WhatsApp"
                             >
                               <MessageCircle className="w-4 h-4" />
@@ -303,14 +347,14 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                         </div>
                       )}
 
-                      {/* Dedicated Google Sheet Assignment per Farm */}
+                      {/* Dedicated Sheet Link Assignment */}
                       <div className="flex items-center gap-1.5">
                         <div className="relative flex-1">
-                          <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--emerald)] absolute left-3 top-1/2 -translate-y-1/2" />
+                          <FileSpreadsheet className="w-3.5 h-3.5 text-[var(--ink-faint)] absolute left-3 top-1/2 -translate-y-1/2" />
                           <input
                             value={sheetVal}
                             onChange={(e) => setSheetDrafts((prev) => ({ ...prev, [req.uid]: e.target.value }))}
-                            placeholder="Assign dedicated Google Sheet link..."
+                            placeholder="Dedicated Google Sheet URL (optional)"
                             className="w-full h-9 pl-8 pr-3 rounded-[10px] text-[12px] outline-none"
                             style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                           />
@@ -322,58 +366,46 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                           className="h-9 px-3 rounded-[10px] text-[12px] font-semibold press shrink-0"
                           style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
                         >
-                          Link
+                          Save
                         </button>
                       </div>
 
-                      {/* 1-Tap Approval Actions */}
-                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                      {/* Quiet Action Bar */}
+                      <div className="flex items-center gap-1.5 pt-1 border-t border-[var(--hairline)]">
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleQuickAction(req, 'approve30')}
-                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1 press disabled:opacity-50"
+                          className="h-8 px-3 rounded-[9px] text-[12px] font-semibold text-[#FFFDF9] press disabled:opacity-50"
                           style={{ background: 'var(--emerald)' }}
                         >
-                          <UserCheck className="w-3.5 h-3.5" />
                           +30d
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
-                          onClick={() => void handleQuickAction(req, 'approve90')}
-                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold press disabled:opacity-50"
-                          style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-                        >
-                          +90d
-                        </button>
-                        <button
-                          type="button"
-                          disabled={isBusy}
                           onClick={() => void handleQuickAction(req, 'approve365')}
-                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold press disabled:opacity-50"
-                          style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                          className="h-8 px-2.5 rounded-[9px] text-[12px] font-semibold press disabled:opacity-50"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                         >
-                          +1 Year
+                          +1 Yr
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleQuickAction(req, 'lifetime')}
-                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1 press disabled:opacity-50"
-                          style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                          className="h-8 px-2.5 rounded-[9px] text-[12px] font-semibold press disabled:opacity-50"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                         >
-                          <Sparkles className="w-3 h-3" />
                           Lifetime
                         </button>
                         <button
                           type="button"
                           disabled={isBusy}
                           onClick={() => void handleQuickAction(req, 'suspend')}
-                          className="h-9 px-2.5 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1 press disabled:opacity-50 ml-auto"
-                          style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                          className="h-8 px-2.5 rounded-[9px] text-[12px] font-semibold press disabled:opacity-50 ml-auto"
+                          style={{ color: 'var(--clay)' }}
                         >
-                          <PauseCircle className="w-3.5 h-3.5" />
                           Pause
                         </button>
                       </div>
@@ -384,13 +416,13 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
             )}
           </div>
         ) : (
-          /* TAB 2: VARIABLE PRICING, TRIAL, UPI & MASTER SHEET SETUP */
           <div className="space-y-4">
-            <div className="s-card p-4 space-y-3">
-              <div className="text-[13px] font-semibold text-[var(--ink)]">Variable Subscription Plans (Live)</div>
+            {/* Variable Pricing */}
+            <div className="s-card p-4 space-y-3.5">
+              <div className="text-[13px] font-semibold text-[var(--ink)]">Subscription Pricing</div>
               <div className="grid grid-cols-3 gap-2">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">Monthly (₹)</label>
+                  <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Monthly (₹)</label>
                   <input
                     type="number"
                     min={0}
@@ -400,7 +432,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">Yearly (₹)</label>
+                  <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Yearly (₹)</label>
                   <input
                     type="number"
                     min={0}
@@ -410,7 +442,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">Trial Days</label>
+                  <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Trial Days</label>
                   <input
                     type="number"
                     min={0}
@@ -422,17 +454,13 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                 </div>
               </div>
 
-              {/* Pre-Approval Mode Toggle */}
-              <div
-                className="rounded-xl p-3 flex items-center justify-between gap-3"
-                style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-              >
-                <div className="min-w-0">
-                  <div className="text-[13px] font-semibold text-[var(--ink)]">Require Approval Before Trial</div>
+              <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-semibold text-[var(--ink)]">Manual Approval First</div>
                   <div className="text-[11.5px] text-[var(--ink-soft)]">
                     {cfgDraft.requirePreApproval
-                      ? 'ON: New users wait until you approve them'
-                      : `OFF: New users get instant ${cfgDraft.trialDays}-day free trial`}
+                      ? 'New users wait for your approval'
+                      : `New users start instant ${cfgDraft.trialDays}-day trial`}
                   </div>
                 </div>
                 <button
@@ -440,30 +468,30 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                   onClick={() => setCfgDraft({ ...cfgDraft, requirePreApproval: !cfgDraft.requirePreApproval })}
                   className="px-3.5 h-9 rounded-full text-[12px] font-semibold shrink-0 press"
                   style={{
-                    background: cfgDraft.requirePreApproval ? 'var(--ink)' : 'var(--emerald-wash)',
-                    color: cfgDraft.requirePreApproval ? '#FFFDF9' : 'var(--emerald)'
+                    background: cfgDraft.requirePreApproval ? '#18241C' : 'var(--canvas-deep)',
+                    color: cfgDraft.requirePreApproval ? '#FFFDF9' : 'var(--ink)'
                   }}
                 >
-                  {cfgDraft.requirePreApproval ? 'Manual First' : 'Instant Trial'}
+                  {cfgDraft.requirePreApproval ? 'Manual On' : 'Instant Trial'}
                 </button>
               </div>
             </div>
 
-            {/* Founder UPI & WhatsApp Support */}
+            {/* UPI & WhatsApp */}
             <div className="s-card p-4 space-y-3">
-              <div className="text-[13px] font-semibold text-[var(--ink)]">UPI Payment &amp; Support</div>
+              <div className="text-[13px] font-semibold text-[var(--ink)]">Payment &amp; Support</div>
               <div className="grid grid-cols-2 gap-2.5">
                 <div className="space-y-1">
-                  <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">Founder UPI ID</label>
+                  <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Founder UPI ID</label>
                   <input
                     value={cfgDraft.upiId}
                     onChange={(e) => setCfgDraft({ ...cfgDraft, upiId: e.target.value })}
-                    placeholder="yourname@ybl"
+                    placeholder="msfarms@ybl"
                     className="ms-input"
                   />
                 </div>
                 <div className="space-y-1">
-                  <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">Payee Name</label>
+                  <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Payee Name</label>
                   <input
                     value={cfgDraft.upiPayeeName}
                     onChange={(e) => setCfgDraft({ ...cfgDraft, upiPayeeName: e.target.value })}
@@ -473,9 +501,7 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                 </div>
               </div>
               <div className="space-y-1">
-                <label className="text-[11px] font-semibold uppercase text-[var(--ink-faint)]">
-                  Your WhatsApp Number (for Approval / Support)
-                </label>
+                <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Support WhatsApp Number</label>
                 <input
                   type="tel"
                   value={cfgDraft.supportWhatsApp}
@@ -486,11 +512,11 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
               </div>
             </div>
 
-            {/* Master Starter Google Sheet URL */}
-            <div className="s-card p-4 space-y-2.5">
-              <div className="text-[13px] font-semibold text-[var(--ink)]">Official Starter Google Sheet (/copy Link)</div>
+            {/* Starter Google Sheet Template */}
+            <div className="s-card p-4 space-y-2">
+              <div className="text-[13px] font-semibold text-[var(--ink)]">Master Starter Google Sheet URL</div>
               <p className="text-[12px] text-[var(--ink-soft)] leading-relaxed">
-                Paste a Google Sheet template URL ending in <code className="text-[11px]">/copy</code>. New farms tap 1 button to get their own private copy instantly!
+                Optional Google Sheet template link ending in <code className="text-[11px]">/copy</code>. New farms tap 1 button to get their own copy.
               </p>
               <input
                 value={cfgDraft.masterSheetCopyUrl}
@@ -500,23 +526,23 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
               />
             </div>
 
-            {/* Co-Admins Management */}
+            {/* Admin Team */}
             {isLiveCloud && (
               <div className="s-card p-4 space-y-3">
-                <div className="text-[13px] font-semibold text-[var(--ink)]">Admin Gmail Accounts</div>
+                <div className="text-[13px] font-semibold text-[var(--ink)]">Admin Team</div>
                 <div className="flex gap-2">
                   <input
                     type="email"
                     value={newAdminEmail}
                     onChange={(e) => setNewAdminEmail(e.target.value)}
-                    placeholder="partner@gmail.com"
+                    placeholder="Add admin Gmail..."
                     className="ms-input flex-1"
                   />
                   <button
                     type="button"
                     onClick={() => void handleAddAdmin()}
                     className="h-11 px-3.5 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1 press"
-                    style={{ background: 'var(--ink)' }}
+                    style={{ background: '#18241C' }}
                   >
                     <Plus className="w-4 h-4" />
                     Add

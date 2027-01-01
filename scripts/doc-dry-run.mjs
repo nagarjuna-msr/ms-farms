@@ -78,7 +78,7 @@ const symbolChecks = [
   { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
   { file: 'src/utils/sheetParser.ts', symbols: ['parseCustomersTable', 'parseMedicinesTable', 'resolveGoogleSheetCsvUrl', 'detectDelimiter', 'splitRow'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
-  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'deleteCustomer', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
+  { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'deleteCustomer', 'clearSelectiveData', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'extractCustomersFromPhoto', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
   { file: 'src/services/saasService.ts', symbols: ['DEFAULT_SAAS_CONFIG', 'evaluateAccess', 'subscribeSaasConfig', 'saveSaasConfig', 'checkIsAdminEmail', 'ensureInitialAccessRequest', 'submitOwnerPaymentProof', 'adminUpdateFarmAccess', 'fetchGoogleSheetCsv', 'buildUpiPaymentUri'] },
   { file: 'src/components/ModalSheet.tsx', symbols: ['ModalSheet', 'useBodyScrollLock', 'createPortal'] },
@@ -86,7 +86,7 @@ const symbolChecks = [
   { file: 'src/hooks/usePWAInstall.ts', symbols: ['usePWAInstall', 'beforeinstallprompt'] },
   { file: 'src/components/InstallAppBanner.tsx', symbols: ['InstallAppBanner', 'Install MS Farms App'] },
   { file: 'src/components/AuthGateView.tsx', symbols: ['AuthGateView', 'Try Live Demo'] },
-  { file: 'src/components/AdminPanelSheet.tsx', symbols: ['AdminPanelSheet', 'Founder Admin Console'] },
+  { file: 'src/components/AdminPanelSheet.tsx', symbols: ['AdminPanelSheet', 'Founder Console'] },
   { file: 'src/components/AISheet.tsx', symbols: ['createPortal', 'useBodyScrollLock'] },
   { file: 'firestore.rules', symbols: ['isValidFarmDocument', 'isValidMedicineItem', 'isValidAnimalItem', 'isValidAnimalScheduleItem', 'isValidSettings', 'isAdmin', 'hasActiveAccess', 'isValidSaasConfig', 'isValidAccessRequest'] }
 ];
@@ -219,11 +219,17 @@ check('Unified Balance combines auto Milk Sales + Extra Income minus Expenses', 
   assert.equal(bal.net, bal.totalIncome - bal.totalExpense);
 });
 
-check('WhatsApp bill text uses clean English MS Farms branding and includes UPI ID', () => {
+check('WhatsApp bill text uses exact clean MS Farms format with UPI ID + PhonePe number', () => {
   const seed = mod.createSeedFarmData();
-  const billText = mod.buildWhatsAppBillText(seed, seed.customers[0], mod.currentMonthISO());
-  assert(billText.includes('*MS Farms — Monthly Milk Bill*'));
-  assert(billText.includes('UPI / PhonePe: msfarms@ybl'));
+  seed.settings.upiPhone = '9515135665';
+  const billText = mod.buildWhatsAppBillText(seed, seed.customers[0], '2027-01');
+  assert(billText.includes('MS Farms\nMonth : Jan 2027'));
+  assert(billText.includes('Customer : '));
+  assert(billText.includes('Total Delivered : '));
+  assert(billText.includes('Liters'));
+  assert(billText.includes('Monthly Total : '));
+  assert(billText.includes('UPI / PhonePe : msfarms@ybl , 9515135665'));
+  assert(billText.includes('THANK YOU ! - MS FARMS'));
   assert(!billText.includes('Shed:'), 'Should not include Shed label in single-farm mode');
 });
 

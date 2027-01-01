@@ -202,6 +202,7 @@ export interface AuditEntry {
 export interface FarmSettings {
   farmName?: string;
   upiId?: string;
+  upiPhone?: string;
   googleSheetUrl?: string;
   googleSheetLastSync?: string;
   sheds: Record<ShedId, ShedInfo>;

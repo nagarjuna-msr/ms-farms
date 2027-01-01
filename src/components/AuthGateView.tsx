@@ -1,18 +1,13 @@
 import React, { useState } from 'react';
 import {
-  Camera,
+  ArrowRight,
   Check,
-  Clock,
   Copy,
-  CreditCard,
   ExternalLink,
+  FileSpreadsheet,
   LogOut,
   MessageCircle,
-  Mic,
   Milk,
-  Play,
-  ShieldCheck,
-  Sparkles,
   Syringe
 } from 'lucide-react';
 import type { AccessRequest, SaasConfig } from '../types';
@@ -40,6 +35,15 @@ interface AuthGateViewProps {
   onShowToast: (msg: string) => void;
 }
 
+const GoogleMark: React.FC = () => (
+  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true" className="shrink-0">
+    <path
+      fill="#FFFDF9"
+      d="M21.35 11.1h-9.18v2.98h5.27c-.23 1.44-1.69 4.22-5.27 4.22-3.17 0-5.76-2.63-5.76-5.86s2.59-5.86 5.76-5.86c1.81 0 3.02.77 3.71 1.43l2.53-2.44C16.79 4.05 14.69 3.1 12.17 3.1 7.21 3.1 3.2 7.11 3.2 12.07s4.01 8.97 8.97 8.97c5.18 0 8.62-3.64 8.62-8.77 0-.59-.06-1.04-.14-1.17Z"
+    />
+  </svg>
+);
+
 export const AuthGateView: React.FC<AuthGateViewProps> = ({
   mode,
   firebaseReady,
@@ -56,7 +60,9 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
   onShowToast
 }) => {
   const [selectedPlan, setSelectedPlan] = useState<'monthly' | 'yearly'>('monthly');
-  const [farmName, setFarmName] = useState(accessRequest?.farmName || `${userName?.split(' ')[0] || 'My'} Dairy Farm`);
+  const [farmName, setFarmName] = useState(
+    accessRequest?.farmName || `${userName?.split(' ')[0] || 'My'} Dairy Farm`
+  );
   const [phone, setPhone] = useState(accessRequest?.phone || '');
   const [utr, setUtr] = useState(accessRequest?.paymentUtr || '');
   const [submitting, setSubmitting] = useState(false);
@@ -93,7 +99,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
     e.preventDefault();
     const cleanUtr = utr.trim();
     if (cleanUtr && cleanUtr.replace(/\D/g, '').length < 8) {
-      onShowToast('Enter a valid UPI Reference / UTR number (12 digits)');
+      onShowToast('Enter a valid 12-digit UPI UTR / Reference number');
       return;
     }
     setSubmitting(true);
@@ -104,7 +110,7 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
         paymentUtr: cleanUtr,
         paymentNote: `${selectedPlan === 'yearly' ? 'Yearly' : 'Monthly'} Plan (₹${selectedAmount})`
       });
-      onShowToast('Request & payment reference submitted! Founder will approve shortly.');
+      onShowToast('Submitted! Your account unlocks automatically once approved.');
     } catch (err) {
       onShowToast(err instanceof Error ? err.message : 'Could not submit request');
     } finally {
@@ -116,12 +122,12 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
     const cleanPhone = (saasConfig.supportWhatsApp || '').replace(/\D/g, '');
     const waNum = cleanPhone.length === 10 ? `91${cleanPhone}` : cleanPhone;
     const msg = [
-      `Hi, I signed up for *MS Farms*!`,
+      `Hi, I signed up for MS Farms.`,
       `Farm: ${farmName}`,
       `Email: ${userEmail || 'N/A'}`,
       phone ? `Phone: ${phone}` : '',
       `Plan: ${selectedPlan === 'yearly' ? `Yearly (₹${saasConfig.yearlyPrice})` : `Monthly (₹${saasConfig.monthlyPrice})`}`,
-      utr.trim() ? `UPI UTR: ${utr.trim()}` : 'Please approve my farm account.'
+      utr.trim() ? `UPI UTR: ${utr.trim()}` : 'Please approve my account.'
     ]
       .filter(Boolean)
       .join('\n');
@@ -131,158 +137,164 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
     window.open(url, '_blank', 'noopener,noreferrer');
   };
 
+  // =========================================================================
+  // SERENE LUXURY-MINIMALIST WELCOME / FREE TRIAL SCREEN
+  // =========================================================================
   if (mode === 'welcome') {
     return (
       <div className="min-h-screen flex justify-center" style={{ background: 'var(--canvas)' }}>
-        <div className="w-full max-w-[460px] min-h-screen px-5 py-7 flex flex-col justify-between gap-6">
-          <div className="space-y-5 anim-in">
-            {/* Dark Espresso Hero Brand Card */}
-            <div className="s-hero p-6 space-y-5">
-              <div className="flex items-center justify-between">
-                <div className="flex items-center gap-3">
-                  <div
-                    className="w-11 h-11 rounded-[14px] flex items-center justify-center font-serif-display text-[17px] font-bold text-[#1B2A20]"
-                    style={{ background: 'linear-gradient(145deg, #F8CB6A 0%, #E5A32B 100%)' }}
-                  >
-                    MS
-                  </div>
-                  <div>
-                    <div className="font-serif-display text-[22px] font-bold tracking-tight text-[#FFFDF9] leading-none">
-                      MS Farms
-                    </div>
-                    <div className="text-[12px] text-white/70 mt-1">Smart Indian Dairy Ledger</div>
-                  </div>
-                </div>
-                <span
-                  className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
-                  style={{ background: 'rgba(229,163,43,0.18)', color: '#F8CB6A', border: '1px solid rgba(229,163,43,0.35)' }}
-                >
-                  {saasConfig.trialDays}-Day Free Trial
-                </span>
-              </div>
-
-              <div className="space-y-2">
-                <h1 className="font-serif-display text-[26px] font-semibold leading-[1.2] text-[#FFFDF9]">
-                  Run your entire dairy farm from one phone.
-                </h1>
-                <p className="text-[13.5px] text-white/75 leading-relaxed">
-                  Daily morning &amp; evening milk sheets, auto WhatsApp billing, deworming reminders, 16 vet medicines, and Telugu Voice AI.
-                </p>
-              </div>
-
+        <div className="w-full max-w-[440px] min-h-screen px-6 py-8 flex flex-col justify-between anim-in">
+          {/* Top Brand Mark */}
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2.5">
               <div
-                className="rounded-2xl px-3.5 py-2.5 flex items-center justify-between text-[12.5px]"
-                style={{ background: 'rgba(255,255,255,0.07)', border: '1px solid rgba(255,255,255,0.12)' }}
+                className="w-9 h-9 rounded-[11px] flex items-center justify-center font-serif-display text-[14px] font-bold text-[#FFFDF9]"
+                style={{ background: '#18241C' }}
               >
-                <span className="text-white/75">Simple farm pricing</span>
-                <span className="font-semibold text-[#F8CB6A] tabular">
-                  ₹{saasConfig.monthlyPrice}/mo · ₹{saasConfig.yearlyPrice}/yr
-                </span>
+                MS
               </div>
+              <span className="font-serif-display text-[19px] font-semibold tracking-tight text-[var(--ink)]">
+                MS Farms
+              </span>
+            </div>
+            <span className="text-[12px] font-medium text-[var(--ink-soft)]">Dairy Ledger</span>
+          </div>
+
+          {/* Center Editorial Proposition + Unified Calm List */}
+          <div className="space-y-7 my-auto py-8">
+            <div className="space-y-3">
+              <p className="text-[12px] font-semibold uppercase tracking-[0.08em] text-[var(--emerald)]">
+                {saasConfig.trialDays}-Day Free Trial
+              </p>
+              <h1 className="font-serif-display text-[30px] font-semibold leading-[1.16] tracking-[-0.015em] text-[var(--ink)]">
+                A calmer ledger for your dairy farm.
+              </h1>
+              <p className="text-[14.5px] leading-[1.55] text-[var(--ink-soft)]">
+                Daily milk deliveries, clean WhatsApp bills, and herd reminders — built for Indian dairy owners.
+              </p>
             </div>
 
-            {/* 4 Key Value Cards */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <FeatureTile
-                icon={<Milk className="w-4 h-4 text-[var(--emerald)]" />}
-                title="Milk & Bills"
-                desc="75+ homes in seconds & 1-tap WhatsApp queue"
+            {/* ONE Unified Porcelain Card — 3 Hairline-Divided Rows (Zero Color Noise) */}
+            <div
+              className="rounded-[20px] divide-y overflow-hidden"
+              style={{
+                background: 'var(--porcelain)',
+                border: '1px solid var(--hairline)',
+                boxShadow: '0 2px 12px rgba(24, 36, 28, 0.04)'
+              }}
+            >
+              <CalmRow
+                icon={<Milk className="w-[18px] h-[18px]" strokeWidth={1.7} />}
+                title="Milk Sheet & WhatsApp Bills"
+                desc="Manage 75+ homes and send monthly bills in minutes."
               />
-              <FeatureTile
-                icon={<Syringe className="w-4 h-4 text-[var(--clay)]" />}
-                title="Herd & Meds"
-                desc="16 vet medicines + auto calf/mother alerts"
+              <CalmRow
+                icon={<Syringe className="w-[18px] h-[18px]" strokeWidth={1.7} />}
+                title="Herd Health & 16 Vet Medicines"
+                desc="Automatic 1-month calf and 3-month mother deworming alerts."
               />
-              <FeatureTile
-                icon={<Mic className="w-4 h-4 text-[var(--gold-deep)]" />}
-                title="Telugu Voice AI"
-                desc="Speak naturally to log milk, expenses & dues"
+              <CalmRow
+                icon={<FileSpreadsheet className="w-[18px] h-[18px]" strokeWidth={1.7} />}
+                title="Start from Sheet or Notebook"
+                desc="Import your Google Sheet or snap a register photo in 60 seconds."
               />
-              <FeatureTile
-                icon={<Camera className="w-4 h-4 text-[var(--buffalo)]" />}
-                title="Sheet & Photo Import"
-                desc="Import Google Sheet or snap notebook page"
-              />
-            </div>
-
-            {/* Primary Auth CTAs */}
-            <div className="space-y-2.5 pt-1">
-              {firebaseReady ? (
-                <button
-                  type="button"
-                  disabled={signingIn}
-                  onClick={() => void onSignInGoogle()}
-                  className="w-full h-12 rounded-[14px] text-[15px] font-semibold text-[#FFFDF9] flex items-center justify-center gap-2.5 press disabled:opacity-60"
-                  style={{ background: 'var(--emerald)', boxShadow: '0 8px 20px rgba(31,122,82,0.28)' }}
-                >
-                  <ShieldCheck className="w-5 h-5" />
-                  {signingIn
-                    ? 'Signing in...'
-                    : saasConfig.requirePreApproval
-                      ? 'Continue with Google · Request Access'
-                      : `Continue with Google · ${saasConfig.trialDays}-Day Free Trial`}
-                </button>
-              ) : (
-                <div className="s-tint-gold p-3.5 text-[12.5px] text-[var(--ink-soft)] leading-relaxed">
-                  <strong className="text-[var(--ink)]">Cloud Login Setup Pending:</strong> Connect your Firebase project in Settings to activate multi-farm Google Sign-In &amp; Cloud Sync. You can explore everything right now in Live Demo!
-                </div>
-              )}
-
-              <button
-                type="button"
-                onClick={onEnterDemo}
-                className="w-full h-12 rounded-[14px] text-[14.5px] font-semibold text-[var(--ink)] flex items-center justify-center gap-2 press"
-                style={{
-                  background: 'var(--porcelain)',
-                  border: '1.5px solid var(--hairline)',
-                  boxShadow: 'var(--shadow-card)'
-                }}
-              >
-                <Play className="w-4 h-4 text-[var(--gold-deep)]" />
-                Try Live Demo (75 Sample Customers)
-              </button>
             </div>
           </div>
 
-          <div className="text-center text-[11.5px] text-[var(--ink-faint)] pb-2">
-            Offline-first PWA · Private per-farm cloud backup · Works on Android &amp; iPhone
+          {/* Bottom Clean Action Stack */}
+          <div className="space-y-3.5 pb-2">
+            {firebaseReady ? (
+              <button
+                type="button"
+                disabled={signingIn}
+                onClick={() => void onSignInGoogle()}
+                className="w-full h-[50px] rounded-[14px] text-[15px] font-semibold text-[#FFFDF9] flex items-center justify-center gap-2.5 press disabled:opacity-60"
+                style={{
+                  background: '#18241C',
+                  boxShadow: '0 8px 20px rgba(24, 36, 28, 0.16)'
+                }}
+              >
+                <GoogleMark />
+                <span>
+                  {signingIn
+                    ? 'Signing in...'
+                    : saasConfig.requirePreApproval
+                      ? 'Continue with Google'
+                      : 'Start Free Trial with Google'}
+                </span>
+              </button>
+            ) : (
+              <button
+                type="button"
+                onClick={onEnterDemo}
+                className="w-full h-[50px] rounded-[14px] text-[15px] font-semibold text-[#FFFDF9] flex items-center justify-center gap-2 press"
+                style={{
+                  background: '#18241C',
+                  boxShadow: '0 8px 20px rgba(24, 36, 28, 0.16)'
+                }}
+              >
+                <span>Open MS Farms</span>
+                <ArrowRight className="w-4 h-4" />
+              </button>
+            )}
+
+            <p className="text-center text-[12.5px] text-[var(--ink-soft)] tabular">
+              Free for {saasConfig.trialDays} days · Then ₹{saasConfig.monthlyPrice}/mo or ₹{saasConfig.yearlyPrice}/yr
+            </p>
+
+            {firebaseReady && (
+              <div className="pt-1 text-center">
+                <button
+                  type="button"
+                  onClick={onEnterDemo}
+                  className="inline-flex items-center gap-1.5 text-[13.5px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] py-1.5 px-3 rounded-full press"
+                >
+                  <span>Try Live Demo first</span>
+                  <ArrowRight className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            )}
           </div>
         </div>
       </div>
     );
   }
 
-  // ==================== GATED STATE (PENDING / EXPIRED / SUSPENDED) ====================
+  // =========================================================================
+  // CALM PROFESSIONAL APPROVAL / UPI RENEWAL CHECKOUT SCREEN
+  // =========================================================================
   const hasSubmittedProof = Boolean(accessRequest?.paymentUtr && accessRequest?.paymentSubmittedAt);
   const statusHeading =
     evaluation.reason === 'suspended'
-      ? 'Account Paused'
+      ? 'Account paused'
       : evaluation.reason === 'expired'
-        ? 'Your Free Trial / Plan Ended'
-        : 'Waiting for Founder Approval';
+        ? 'Renew your MS Farms plan'
+        : 'Activate your farm account';
 
   const statusSubtitle =
     evaluation.reason === 'suspended'
-      ? accessRequest?.adminNote || 'Your farm access is currently paused. Contact support on WhatsApp to reactivate.'
+      ? accessRequest?.adminNote || 'Contact support on WhatsApp to reactivate your farm account.'
       : evaluation.reason === 'expired'
-        ? 'All your farm records are safely stored. Renew below via UPI to continue immediately.'
-        : 'Pay via UPI below or request trial approval — once approved, your app unlocks automatically!';
+        ? 'All your farm records are safely backed up. Complete UPI payment below to resume immediately.'
+        : 'Choose a plan and pay via UPI, or submit your farm details to request approval.';
 
   return (
     <div className="min-h-screen flex justify-center" style={{ background: 'var(--canvas)' }}>
-      <div className="w-full max-w-[460px] min-h-screen px-4 py-6 space-y-4 anim-in">
-        {/* Top Bar */}
+      <div className="w-full max-w-[440px] min-h-screen px-5 py-6 space-y-5 anim-in">
+        {/* Clean Top Header */}
         <div className="flex items-center justify-between">
-          <div className="flex items-center gap-2.5">
+          <div className="flex items-center gap-2.5 min-w-0">
             <div
-              className="w-9 h-9 rounded-[11px] flex items-center justify-center font-serif-display text-[14px] font-bold text-[#FFFDF9]"
-              style={{ background: 'var(--ink)' }}
+              className="w-9 h-9 rounded-[11px] flex items-center justify-center font-serif-display text-[14px] font-bold text-[#FFFDF9] shrink-0"
+              style={{ background: '#18241C' }}
             >
               MS
             </div>
-            <div>
-              <div className="font-serif-display text-[17px] font-bold text-[var(--ink)]">MS Farms</div>
-              <div className="text-[11.5px] text-[var(--ink-soft)] truncate max-w-[200px]">{userEmail}</div>
+            <div className="min-w-0">
+              <div className="font-serif-display text-[17px] font-semibold text-[var(--ink)] leading-tight">
+                MS Farms
+              </div>
+              <div className="text-[12px] text-[var(--ink-soft)] truncate">{userEmail}</div>
             </div>
           </div>
           <button
@@ -296,204 +308,168 @@ export const AuthGateView: React.FC<AuthGateViewProps> = ({
           </button>
         </div>
 
-        {/* Status Card */}
-        <div className="s-hero p-5 space-y-2.5">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[11px] font-semibold"
-            style={{ background: 'rgba(229,163,43,0.2)', color: '#F8CB6A' }}
-          >
-            <Clock className="w-3.5 h-3.5" />
+        {/* Calm Editorial Status Header */}
+        <div className="space-y-1.5 pt-1">
+          <div className="inline-flex items-center gap-1.5 text-[12px] font-semibold text-[var(--emerald)]">
+            <span className="w-2 h-2 rounded-full bg-[var(--emerald)]" />
             {evaluation.reason === 'pending'
-              ? 'Approval Pending'
+              ? 'Pending Activation'
               : evaluation.reason === 'expired'
-                ? 'Renewal Required'
-                : 'Paused'}
+                ? 'Trial / Plan Expired'
+                : 'Access Paused'}
           </div>
-          <h2 className="font-serif-display text-[22px] font-bold text-[#FFFDF9] leading-snug">
+          <h1 className="font-serif-display text-[26px] font-semibold text-[var(--ink)] leading-tight">
             {statusHeading}
-          </h2>
-          <p className="text-[13px] text-white/75 leading-relaxed">{statusSubtitle}</p>
+          </h1>
+          <p className="text-[13.5px] text-[var(--ink-soft)] leading-relaxed">{statusSubtitle}</p>
         </div>
 
-        {/* Already Submitted Proof Banner */}
+        {/* Persistent Submitted Confirmation */}
         {hasSubmittedProof && (
-          <div className="s-tint-emerald p-4 space-y-1">
+          <div
+            className="rounded-2xl p-4 space-y-1"
+            style={{ background: 'var(--emerald-wash)', border: '1px solid rgba(31,122,82,0.22)' }}
+          >
             <div className="text-[13px] font-semibold text-[var(--emerald)] flex items-center gap-1.5">
               <Check className="w-4 h-4" />
-              Payment Reference Received — Verifying
+              Payment reference received — verifying
             </div>
             <div className="text-[12.5px] text-[var(--ink-soft)]">
-              UTR: <strong className="text-[var(--ink)] tabular">{accessRequest?.paymentUtr}</strong> ·{' '}
-              {accessRequest?.paymentNote || 'Plan activation requested'}. This page unlocks automatically the moment it is approved.
+              UTR <strong className="text-[var(--ink)] tabular">{accessRequest?.paymentUtr}</strong> submitted. This screen unlocks automatically once approved.
             </div>
           </div>
         )}
 
-        {/* Variable Plan Picker */}
-        <div className="s-card p-4 space-y-3.5">
-          <div className="flex items-center justify-between">
-            <div className="text-[13px] font-semibold text-[var(--ink)] flex items-center gap-1.5">
-              <CreditCard className="w-4 h-4 text-[var(--emerald)]" />
-              Choose Plan (UPI Zero-Fee)
-            </div>
-            <span className="text-[11px] font-semibold text-[var(--ink-faint)]">Instant Unlock</span>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
+        {/* Unified Porcelain Checkout Card */}
+        <div className="s-card p-5 space-y-5">
+          {/* Segmented Plan Switcher */}
+          <div className="grid grid-cols-2 gap-2 p-1 rounded-[14px]" style={{ background: 'var(--canvas)' }}>
             <button
               type="button"
               onClick={() => setSelectedPlan('monthly')}
-              className="p-3 rounded-2xl text-left transition-all press"
+              className="py-2.5 px-3 rounded-[11px] text-left transition-all press"
               style={{
-                background: selectedPlan === 'monthly' ? 'var(--emerald-wash)' : 'var(--canvas)',
-                border: selectedPlan === 'monthly' ? '2px solid var(--emerald)' : '1px solid var(--hairline)'
+                background: selectedPlan === 'monthly' ? 'var(--porcelain)' : 'transparent',
+                boxShadow: selectedPlan === 'monthly' ? '0 1px 4px rgba(24,36,28,0.08)' : 'none'
               }}
             >
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-soft)]">Monthly</div>
-              <div className="font-serif-display text-[22px] font-bold text-[var(--ink)] tabular mt-0.5">
+              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-faint)]">Monthly</div>
+              <div className="font-serif-display text-[20px] font-semibold text-[var(--ink)] tabular mt-0.5">
                 ₹{saasConfig.monthlyPrice}
               </div>
-              <div className="text-[11px] text-[var(--ink-faint)]">30 days full access</div>
             </button>
 
             <button
               type="button"
               onClick={() => setSelectedPlan('yearly')}
-              className="p-3 rounded-2xl text-left transition-all relative press"
+              className="py-2.5 px-3 rounded-[11px] text-left transition-all press"
               style={{
-                background: selectedPlan === 'yearly' ? 'var(--emerald-wash)' : 'var(--canvas)',
-                border: selectedPlan === 'yearly' ? '2px solid var(--emerald)' : '1px solid var(--hairline)'
+                background: selectedPlan === 'yearly' ? 'var(--porcelain)' : 'transparent',
+                boxShadow: selectedPlan === 'yearly' ? '0 1px 4px rgba(24,36,28,0.08)' : 'none'
               }}
             >
-              {yearlySavingsPct > 0 && (
-                <span
-                  className="absolute -top-2 right-2 px-2 py-0.5 rounded-full text-[10px] font-bold"
-                  style={{ background: 'var(--gold)', color: 'var(--ink)' }}
-                >
-                  Save {yearlySavingsPct}%
-                </span>
-              )}
-              <div className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-soft)]">Yearly</div>
-              <div className="font-serif-display text-[22px] font-bold text-[var(--ink)] tabular mt-0.5">
+              <div className="flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-faint)]">Yearly</span>
+                {yearlySavingsPct > 0 && (
+                  <span className="text-[10.5px] font-semibold text-[var(--emerald)]">-{yearlySavingsPct}%</span>
+                )}
+              </div>
+              <div className="font-serif-display text-[20px] font-semibold text-[var(--ink)] tabular mt-0.5">
                 ₹{saasConfig.yearlyPrice}
               </div>
-              <div className="text-[11px] text-[var(--ink-faint)]">365 days full access</div>
             </button>
           </div>
 
-          {/* UPI QR + Copy + 1-Tap Pay */}
+          {/* Crisp UPI QR + Copy + Mobile Pay */}
           {saasConfig.upiId && (
-            <div className="rounded-2xl p-3.5 space-y-3 text-center" style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}>
+            <div className="space-y-3.5 text-center">
               <img
                 src={buildUpiQrImageUrl(upiUri)}
                 alt="UPI QR Code"
-                className="w-[164px] h-[164px] mx-auto rounded-xl bg-white p-1.5 border border-[var(--hairline)]"
+                className="w-[168px] h-[168px] mx-auto rounded-2xl bg-white p-2 border border-[var(--hairline)]"
               />
-              <div className="space-y-1">
-                <div className="text-[12px] text-[var(--ink-soft)]">
-                  Scan QR with PhonePe / GPay / Paytm or pay to:
-                </div>
-                <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-[var(--porcelain)] border border-[var(--hairline)]">
-                  <span className="text-[13px] font-bold text-[var(--ink)]">{saasConfig.upiId}</span>
-                  <button
-                    type="button"
-                    onClick={handleCopyUpi}
-                    className="text-[var(--emerald)] inline-flex items-center gap-0.5 text-[11.5px] font-semibold press"
-                  >
-                    {copiedUpi ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
-                    {copiedUpi ? 'Copied' : 'Copy'}
-                  </button>
-                </div>
+              <div className="inline-flex items-center gap-2 px-3.5 py-1.5 rounded-full" style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}>
+                <span className="text-[13px] font-semibold text-[var(--ink)]">{saasConfig.upiId}</span>
+                <button
+                  type="button"
+                  onClick={handleCopyUpi}
+                  className="text-[var(--emerald)] inline-flex items-center gap-1 text-[12px] font-semibold press"
+                >
+                  {copiedUpi ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+                  {copiedUpi ? 'Copied' : 'Copy'}
+                </button>
               </div>
-
               <a
                 href={upiUri}
-                className="w-full h-11 rounded-xl text-[13.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-2 press"
-                style={{ background: 'var(--ink)' }}
+                className="w-full h-11 rounded-[12px] text-[13.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-2 press"
+                style={{ background: '#18241C' }}
               >
-                <ExternalLink className="w-4 h-4 text-[#F8CB6A]" />
-                Pay ₹{selectedAmount} via UPI App (Mobile)
+                <ExternalLink className="w-4 h-4" />
+                Pay ₹{selectedAmount} with UPI App
               </a>
             </div>
           )}
-        </div>
 
-        {/* Submit Details + UTR Proof */}
-        <form onSubmit={handleSubmitProof} className="s-card p-4 space-y-3">
-          <div className="text-[13px] font-semibold text-[var(--ink)] flex items-center gap-1.5">
-            <Sparkles className="w-4 h-4 text-[var(--gold-deep)]" />
-            Submit Farm Details &amp; UTR for Fast Approval
-          </div>
-
-          <div className="grid grid-cols-2 gap-2.5">
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-faint)]">
-                Farm Name
-              </label>
+          {/* Hairline Divider + Proof Form */}
+          <form onSubmit={handleSubmitProof} className="pt-4 border-t border-[var(--hairline)] space-y-3">
+            <div className="text-[13px] font-semibold text-[var(--ink)]">Confirm Your Details</div>
+            <div className="grid grid-cols-2 gap-2.5">
               <input
                 required
                 value={farmName}
                 onChange={(e) => setFarmName(e.target.value)}
-                placeholder="Sri Lakshmi Dairy"
+                placeholder="Farm Name"
                 className="ms-input"
               />
-            </div>
-            <div className="space-y-1">
-              <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-faint)]">
-                WhatsApp Number
-              </label>
               <input
                 required
                 type="tel"
                 value={phone}
                 onChange={(e) => setPhone(e.target.value)}
-                placeholder="98480 12345"
-                className="ms-input"
+                placeholder="WhatsApp Number"
+                className="ms-input tabular"
               />
             </div>
-          </div>
-
-          <div className="space-y-1">
-            <label className="text-[11px] font-semibold uppercase tracking-wide text-[var(--ink-faint)]">
-              UPI Transaction / UTR Number (12 digits)
-            </label>
             <input
               value={utr}
               onChange={(e) => setUtr(e.target.value)}
-              placeholder="e.g. 412895632014 (optional for trial request)"
+              placeholder="12-digit UPI UTR / Reference (optional for trial)"
               className="ms-input tabular"
             />
-          </div>
-
-          <div className="flex gap-2 pt-1">
-            <button
-              type="submit"
-              disabled={submitting}
-              className="flex-1 h-11 rounded-[12px] text-[13.5px] font-semibold text-[#FFFDF9] press disabled:opacity-60"
-              style={{ background: 'var(--emerald)' }}
-            >
-              {submitting ? 'Submitting...' : 'Submit for Approval'}
-            </button>
-            <button
-              type="button"
-              onClick={openWhatsAppFounder}
-              className="h-11 px-3.5 rounded-[12px] text-[13px] font-semibold inline-flex items-center gap-1.5 press"
-              style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-              title="Send on WhatsApp"
-            >
-              <MessageCircle className="w-4 h-4" />
-              WhatsApp
-            </button>
-          </div>
-        </form>
+            <div className="flex gap-2 pt-1">
+              <button
+                type="submit"
+                disabled={submitting}
+                className="flex-1 h-11 rounded-[12px] text-[14px] font-semibold text-[#FFFDF9] press disabled:opacity-60"
+                style={{ background: 'var(--emerald)' }}
+              >
+                {submitting ? 'Submitting...' : 'Submit for Approval'}
+              </button>
+              <button
+                type="button"
+                onClick={openWhatsAppFounder}
+                className="h-11 px-3.5 rounded-[12px] text-[13px] font-semibold inline-flex items-center gap-1.5 press"
+                style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+              >
+                <MessageCircle className="w-4 h-4 text-[var(--emerald)]" />
+                Help
+              </button>
+            </div>
+          </form>
+        </div>
       </div>
     </div>
   );
 };
 
-const FeatureTile: React.FC<{ icon: React.ReactNode; title: string; desc: string }> = ({ icon, title, desc }) => (
-  <div className="s-card p-3.5 space-y-1.5">
-    <div className="w-8 h-8 rounded-xl bg-[var(--canvas)] flex items-center justify-center">{icon}</div>
-    <div className="text-[13px] font-semibold text-[var(--ink)]">{title}</div>
-    <div className="text-[11.5px] text-[var(--ink-soft)] leading-snug">{desc}</div>
+const CalmRow: React.FC<{ icon: React.ReactNode; title: string; desc: string }> = ({ icon, title, desc }) => (
+  <div className="px-4 py-3.5 flex items-start gap-3.5" style={{ borderColor: 'var(--hairline)' }}>
+    <div className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0 text-[var(--ink)]" style={{ background: 'var(--canvas)' }}>
+      {icon}
+    </div>
+    <div className="min-w-0">
+      <div className="text-[14px] font-semibold text-[var(--ink)] leading-snug">{title}</div>
+      <div className="text-[12.5px] text-[var(--ink-soft)] mt-0.5 leading-snug">{desc}</div>
+    </div>
   </div>
 );

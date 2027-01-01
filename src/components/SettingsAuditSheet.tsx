@@ -34,8 +34,17 @@ interface SettingsAuditSheetProps {
   onClose: () => void;
   onUpdateSettings: (patch: Partial<FarmSettings>) => void;
   onUndoAudit: (id: string) => void;
+  onMarkAuditSeen?: () => void;
   onResetDemo: () => void;
   onResetClean: () => void;
+  onClearSelective?: (opts: {
+    customers?: boolean;
+    herd?: boolean;
+    savedSheets?: boolean;
+    finances?: boolean;
+    audit?: boolean;
+    resetMedicines?: boolean;
+  }) => void;
   onImportJson: (jsonStr: string) => void;
   onConnectCloud: () => Promise<void>;
   onDisconnectCloud: () => Promise<void>;
@@ -65,8 +74,10 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   onClose,
   onUpdateSettings,
   onUndoAudit,
+  onMarkAuditSeen,
   onResetDemo,
   onResetClean,
+  onClearSelective,
   onImportJson,
   onConnectCloud,
   onDisconnectCloud,
@@ -75,10 +86,23 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
 }) => {
   const [tab, setTab] = useState<'settings' | 'audit'>(initialTab);
   const [showFirebaseInput, setShowFirebaseInput] = useState(false);
+  const [clearPanelOpen, setClearPanelOpen] = useState(false);
+  const [clearOpts, setClearOpts] = useState({
+    customers: false,
+    herd: false,
+    savedSheets: false,
+    finances: false,
+    audit: false,
+    resetMedicines: false
+  });
 
   React.useEffect(() => {
-    if (open) setTab(initialTab);
-  }, [open, initialTab]);
+    if (open) {
+      setTab(initialTab);
+      setClearPanelOpen(false);
+      if (initialTab === 'audit') onMarkAuditSeen?.();
+    }
+  }, [open, initialTab, onMarkAuditSeen]);
 
   if (!open) return null;
 
@@ -122,7 +146,10 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
           { id: 'audit', label: 'Activity Log', count: data.audit.length }
         ]}
         activeId={tab}
-        onChange={setTab}
+        onChange={(next) => {
+          setTab(next);
+          if (next === 'audit') onMarkAuditSeen?.();
+        }}
       />
 
       <div className="space-y-3.5 pt-1">
@@ -250,20 +277,28 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                 )}
               </div>
 
-              {/* Founder SaaS Console & Auth Preview */}
+              {/* Native Founder Workspace Switcher */}
               {(isAdmin || !firebaseReady) && (
-                <div className="s-tint-gold p-3.5 space-y-2.5">
+                <div
+                  className="s-card p-4 space-y-3"
+                  style={{ borderColor: 'var(--hairline)' }}
+                >
                   <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-2">
-                      <Shield className="w-4 h-4 text-[var(--gold-deep)] shrink-0" />
-                      <div>
-                        <div className="text-[13px] font-semibold text-[var(--ink)]">
-                          {isAdmin ? 'Founder Admin Console' : 'SaaS Launchpad (Admin & Billing)'}
+                    <div className="flex items-center gap-2.5 min-w-0">
+                      <span
+                        className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0 text-[#FFFDF9]"
+                        style={{ background: '#18241C' }}
+                      >
+                        <Shield className="w-4 h-4" />
+                      </span>
+                      <div className="min-w-0">
+                        <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                          Founder Console
                         </div>
-                        <div className="text-[11px] text-[var(--ink-soft)]">
+                        <div className="text-[11.5px] text-[var(--ink-soft)] truncate">
                           {isAdmin
-                            ? 'Approve farms, edit variable pricing & assign sheets'
-                            : 'Preview approvals, variable pricing & UPI gate before Firebase'}
+                            ? 'Manage farm approvals, pricing & dedicated sheets'
+                            : 'Preview approvals, variable pricing & UPI checkout'}
                         </div>
                       </div>
                     </div>
@@ -273,11 +308,10 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                       <button
                         type="button"
                         onClick={onOpenAdminPanel}
-                        className="h-9 px-3 rounded-xl text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
-                        style={{ background: 'var(--ink)' }}
+                        className="h-9 px-3.5 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
+                        style={{ background: '#18241C' }}
                       >
-                        <Shield className="w-3.5 h-3.5 text-[#F8CB6A]" />
-                        {isAdmin ? 'Open Admin Panel' : 'Preview Admin Panel'}
+                        Open Console
                       </button>
                     )}
                     {onPreviewAuthGate && !firebaseReady && (
@@ -285,18 +319,18 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                         <button
                           type="button"
                           onClick={() => onPreviewAuthGate('welcome')}
-                          className="h-9 px-3 rounded-xl text-[12px] font-semibold press"
-                          style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold press"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                         >
-                          Login Screen
+                          Trial Page
                         </button>
                         <button
                           type="button"
                           onClick={() => onPreviewAuthGate('gated')}
-                          className="h-9 px-3 rounded-xl text-[12px] font-semibold press"
-                          style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+                          className="h-9 px-3 rounded-[10px] text-[12px] font-semibold press"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
                         >
-                          UPI Renewal Gate
+                          UPI Gate
                         </button>
                       </>
                     )}
@@ -304,20 +338,20 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                 </div>
               )}
 
-              {/* Farm Name, Billing UPI & Google Sheet Sync */}
+              {/* Farm Name, Billing UPI + PhonePe & Google Sheet Sync */}
               <div className="ms-card p-3.5 space-y-2.5">
-                <div className="text-xs font-bold">Farm Profile &amp; Billing</div>
+                <div className="text-xs font-bold">Farm Profile &amp; WhatsApp Bill Details</div>
+                <div className="rounded-xl p-2.5" style={{ background: 'var(--canvas)' }}>
+                  <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Farm Name</div>
+                  <input
+                    value={s.farmName || 'MS Farms'}
+                    onChange={(e) => onUpdateSettings({ farmName: e.target.value })}
+                    className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
+                  />
+                </div>
                 <div className="grid grid-cols-2 gap-2">
-                  <div className="rounded-xl p-2.5" style={{ background: 'var(--canvas)' }}>
-                    <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Farm Name</div>
-                    <input
-                      value={s.farmName || 'MS Farms'}
-                      onChange={(e) => onUpdateSettings({ farmName: e.target.value })}
-                      className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
-                    />
-                  </div>
                   <div className="rounded-xl p-2.5" style={{ background: 'var(--emerald-wash)' }}>
-                    <div className="text-[10px] font-bold uppercase text-[var(--emerald)]">WhatsApp UPI ID</div>
+                    <div className="text-[10px] font-bold uppercase text-[var(--emerald)]">UPI ID</div>
                     <input
                       value={s.upiId || ''}
                       onChange={(e) => onUpdateSettings({ upiId: e.target.value })}
@@ -325,11 +359,21 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                       className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
                     />
                   </div>
+                  <div className="rounded-xl p-2.5" style={{ background: 'var(--emerald-wash)' }}>
+                    <div className="text-[10px] font-bold uppercase text-[var(--emerald)]">PhonePe / GPay No.</div>
+                    <input
+                      type="tel"
+                      value={s.upiPhone || ''}
+                      onChange={(e) => onUpdateSettings({ upiPhone: e.target.value })}
+                      placeholder="9515135665"
+                      className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)] tabular"
+                    />
+                  </div>
                 </div>
                 <button
                   onClick={onOpenSheetSync}
                   className="w-full py-2 rounded-xl text-xs font-bold"
-                  style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                  style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
                 >
                   Open Google Sheet Sync (Customers &amp; Medicines)
                 </button>
@@ -552,22 +596,108 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
 
                 <div className="grid grid-cols-2 gap-2">
                   <button
+                    type="button"
                     onClick={onResetDemo}
                     className="py-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1"
-                    style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
                   >
                     <History className="w-3.5 h-3.5" />
                     Load Demo Data
                   </button>
                   <button
-                    onClick={onResetClean}
+                    type="button"
+                    onClick={() => setClearPanelOpen((v) => !v)}
                     className="py-2 rounded-xl text-[11px] font-bold inline-flex items-center justify-center gap-1"
                     style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
                   >
                     <Trash2 className="w-3.5 h-3.5" />
-                    Start Clean Farm
+                    {clearPanelOpen ? 'Cancel Clear' : 'Clear / Reset Data'}
                   </button>
                 </div>
+
+                {/* Safe Selective Clear Panel (Replaces Nuclear 1-Tap Wipe!) */}
+                {clearPanelOpen && (
+                  <div
+                    className="rounded-2xl p-3.5 space-y-2.5 mt-1"
+                    style={{ background: 'var(--canvas)', border: '1px solid rgba(181,74,50,0.28)' }}
+                  >
+                    <div className="text-[12px] font-semibold text-[var(--ink)]">
+                      Choose exactly what to clear (other data stays safe):
+                    </div>
+                    <div className="space-y-1.5 text-[12px]">
+                      {(
+                        [
+                          { key: 'customers', label: `Customers & Deliveries (${data.customers.length})` },
+                          { key: 'herd', label: `Herd & Deworming (${data.herd.length})` },
+                          { key: 'savedSheets', label: `Saved Session Sheets (${(data.savedSheets || []).length})` },
+                          { key: 'finances', label: `Expenses, Income & Payments (${data.expenses.length + (data.extraIncomes || []).length + data.payments.length})` },
+                          { key: 'audit', label: `Activity History Log (${data.audit.length})` },
+                          { key: 'resetMedicines', label: 'Reset Vet Medicines back to 16 defaults' }
+                        ] as const
+                      ).map((opt) => (
+                        <label
+                          key={opt.key}
+                          className="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg cursor-pointer"
+                          style={{ background: 'var(--porcelain)' }}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={clearOpts[opt.key]}
+                            onChange={(e) =>
+                              setClearOpts((prev) => ({ ...prev, [opt.key]: e.target.checked }))
+                            }
+                            className="accent-[#B54A32] w-4 h-4 shrink-0"
+                          />
+                          <span className="text-[var(--ink)] font-medium">{opt.label}</span>
+                        </label>
+                      ))}
+                    </div>
+
+                    <div className="flex gap-2 pt-1">
+                      <button
+                        type="button"
+                        disabled={!Object.values(clearOpts).some(Boolean)}
+                        onClick={() => {
+                          if (onClearSelective) {
+                            onClearSelective(clearOpts);
+                          } else {
+                            onResetClean();
+                          }
+                          setClearOpts({
+                            customers: false,
+                            herd: false,
+                            savedSheets: false,
+                            finances: false,
+                            audit: false,
+                            resetMedicines: false
+                          });
+                          setClearPanelOpen(false);
+                        }}
+                        className="flex-1 h-9 rounded-xl text-[12px] font-semibold text-[#FFFDF9] disabled:opacity-40 press"
+                        style={{ background: 'var(--clay)' }}
+                      >
+                        Clear Selected
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setClearOpts({
+                            customers: true,
+                            herd: true,
+                            savedSheets: true,
+                            finances: true,
+                            audit: true,
+                            resetMedicines: false
+                          });
+                        }}
+                        className="h-9 px-3 rounded-xl text-[11.5px] font-semibold press"
+                        style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink-soft)' }}
+                      >
+                        Select All
+                      </button>
+                    </div>
+                  </div>
+                )}
               </div>
             </>
           )}

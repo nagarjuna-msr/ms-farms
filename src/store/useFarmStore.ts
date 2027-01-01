@@ -23,6 +23,7 @@ import type {
 import {
   CURRENT_SCHEMA_VERSION,
   addDaysISO,
+  buildSeedMedicines,
   createCleanEmptyFarmData,
   createSeedFarmData,
   migrateFarmData,
@@ -1309,6 +1310,45 @@ export function useFarmStore() {
     showToast('Started clean farm — 16 vet medicines kept ready!');
   }, [showToast]);
 
+  const clearSelectiveData = useCallback(
+    (opts: {
+      customers?: boolean;
+      herd?: boolean;
+      savedSheets?: boolean;
+      finances?: boolean;
+      audit?: boolean;
+      resetMedicines?: boolean;
+    }) => {
+      const labels: string[] = [];
+      if (opts.customers) labels.push('Customers');
+      if (opts.herd) labels.push('Herd');
+      if (opts.savedSheets) labels.push('Saved Sheets');
+      if (opts.finances) labels.push('Finances');
+      if (opts.audit) labels.push('Activity Log');
+      if (opts.resetMedicines) labels.push('Vet Medicines');
+      if (labels.length === 0) return;
+
+      setData((prev) => ({
+        ...prev,
+        customers: opts.customers ? [] : prev.customers,
+        deliveryOverrides: opts.customers ? {} : prev.deliveryOverrides,
+        billSent: opts.customers || opts.finances ? {} : prev.billSent,
+        herd: opts.herd ? [] : prev.herd,
+        savedSheets: opts.savedSheets ? [] : prev.savedSheets,
+        closedSessions: opts.savedSheets ? {} : prev.closedSessions,
+        dailyYields: opts.savedSheets ? {} : prev.dailyYields,
+        expenses: opts.finances ? [] : prev.expenses,
+        extraIncomes: opts.finances ? [] : prev.extraIncomes,
+        payments: opts.finances ? [] : prev.payments,
+        audit: opts.audit ? [] : prev.audit,
+        medicines: opts.resetMedicines ? buildSeedMedicines() : prev.medicines,
+        lastUpdatedAt: new Date().toISOString()
+      }));
+      showToast(`Cleared: ${labels.join(', ')} ✓`);
+    },
+    [showToast]
+  );
+
   const importJsonBackup = useCallback(
     (jsonStr: string) => {
       const parsed = JSON.parse(jsonStr) as Partial<FarmData>;
@@ -1374,6 +1414,7 @@ export function useFarmStore() {
     updateSettings,
     resetToDemoData,
     resetToCleanFarm,
+    clearSelectiveData,
     importJsonBackup,
     connectGoogleCloud,
     disconnectGoogleCloud

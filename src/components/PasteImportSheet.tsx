@@ -429,57 +429,89 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
               </div>
             )}
 
-            {/* Starter Sheet Kit */}
-            <div className="s-tint-emerald p-3.5 space-y-2.5">
-              <div className="text-[12.5px] font-semibold text-[var(--ink)]">
-                New Farm? Start with our MS Farms Starter Sheet
+            {/* Self-Explanatory 1-2-3 Visual Sheet Setup */}
+            <div className="s-card p-4 space-y-3">
+              <div className="text-[13px] font-semibold text-[var(--ink)]">
+                How to connect your Google Sheet (3 easy steps)
               </div>
-              <div className="flex flex-wrap gap-2">
-                {masterSheetCopyUrl && (
-                  <a
-                    href={masterSheetCopyUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="h-9 px-3 rounded-[10px] text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
-                    style={{ background: 'var(--emerald)' }}
-                  >
-                    <ExternalLink className="w-3.5 h-3.5" />
-                    Get My Google Sheet Copy
-                  </a>
-                )}
-                <button
-                  type="button"
-                  onClick={() => downloadStarterCsv(activeKind)}
-                  className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
-                  style={{
-                    background: masterSheetCopyUrl ? 'var(--porcelain)' : 'var(--emerald)',
-                    color: masterSheetCopyUrl ? 'var(--ink)' : '#FFFDF9',
-                    border: masterSheetCopyUrl ? '1px solid var(--hairline)' : 'none'
-                  }}
-                >
-                  <Download className="w-3.5 h-3.5" />
-                  Download Starter CSV
-                </button>
-                <button
-                  type="button"
-                  onClick={() => csvFileInputRef.current?.click()}
-                  className="h-9 px-3 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
-                  style={{ background: 'var(--porcelain)', color: 'var(--ink)', border: '1px solid var(--hairline)' }}
-                >
-                  <Upload className="w-3.5 h-3.5" />
-                  Upload CSV File
-                </button>
-                <input
-                  ref={csvFileInputRef}
-                  type="file"
-                  accept=".csv,.tsv,.txt"
-                  className="hidden"
-                  onChange={(e) => {
-                    const f = e.target.files?.[0];
-                    if (f) handleCsvFilePick(f);
-                    e.target.value = '';
-                  }}
-                />
+
+              <div className="space-y-2.5 text-[12.5px] text-[var(--ink-soft)]">
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-[var(--ink)] text-[#FFFDF9] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    1
+                  </span>
+                  <div className="space-y-1.5 flex-1">
+                    <div>
+                      <strong className="text-[var(--ink)]">Get the ready sheet:</strong> Download our template or open a Google Sheet copy.
+                    </div>
+                    <div className="flex flex-wrap gap-1.5">
+                      {masterSheetCopyUrl && (
+                        <a
+                          href={masterSheetCopyUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="h-8 px-3 rounded-[9px] text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
+                          style={{ background: 'var(--emerald)' }}
+                        >
+                          <ExternalLink className="w-3.5 h-3.5" />
+                          Make Google Sheet Copy
+                        </a>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => downloadStarterCsv(activeKind)}
+                        className="h-8 px-3 rounded-[9px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
+                        style={{
+                          background: masterSheetCopyUrl ? 'var(--canvas)' : 'var(--emerald)',
+                          color: masterSheetCopyUrl ? 'var(--ink)' : '#FFFDF9',
+                          border: masterSheetCopyUrl ? '1px solid var(--hairline)' : 'none'
+                        }}
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download Starter Sheet
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => csvFileInputRef.current?.click()}
+                        className="h-8 px-3 rounded-[9px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
+                        style={{ background: 'var(--canvas)', color: 'var(--ink)', border: '1px solid var(--hairline)' }}
+                      >
+                        <Upload className="w-3.5 h-3.5" />
+                        Upload CSV
+                      </button>
+                      <input
+                        ref={csvFileInputRef}
+                        type="file"
+                        accept=".csv,.tsv,.txt"
+                        className="hidden"
+                        onChange={(e) => {
+                          const f = e.target.files?.[0];
+                          if (f) handleCsvFilePick(f);
+                          e.target.value = '';
+                        }}
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-[var(--canvas-deep)] text-[var(--ink)] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    2
+                  </span>
+                  <div>
+                    <strong className="text-[var(--ink)]">Add customers &amp; share:</strong> Fill rows in Google Sheets, then tap{' '}
+                    <strong className="text-[var(--ink)]">Share → Anyone with the link (Viewer)</strong>.
+                  </div>
+                </div>
+
+                <div className="flex items-start gap-2.5">
+                  <span className="w-5 h-5 rounded-full bg-[var(--canvas-deep)] text-[var(--ink)] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
+                    3
+                  </span>
+                  <div>
+                    <strong className="text-[var(--ink)]">Paste the link below:</strong> Your list imports automatically — or simply copy-paste rows into the box.
+                  </div>
+                </div>
               </div>
             </div>
 

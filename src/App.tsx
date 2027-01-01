@@ -10,7 +10,6 @@ import {
   Milk,
   Moon,
   Settings,
-  Shield,
   Sun
 } from 'lucide-react';
 import type { AccessRequest, SaasConfig, TabId } from './types';
@@ -68,6 +67,35 @@ export default function App() {
     open: false,
     kind: 'customers'
   });
+
+  // Track unseen Activity History count (clears to 0 as soon as user opens Activity Log!)
+  const LAST_SEEN_AUDIT_KEY = 'ms_farms_last_seen_audit_v1';
+  const [lastSeenAuditId, setLastSeenAuditId] = useState<string>(() => {
+    try {
+      return localStorage.getItem(LAST_SEEN_AUDIT_KEY) || '';
+    } catch {
+      return '';
+    }
+  });
+
+  const unseenAuditCount = React.useMemo(() => {
+    const list = store.data.audit;
+    if (list.length === 0) return 0;
+    if (!lastSeenAuditId) return list.length;
+    const idx = list.findIndex((a) => a.id === lastSeenAuditId);
+    return idx === -1 ? list.length : idx;
+  }, [store.data.audit, lastSeenAuditId]);
+
+  const markAuditSeen = React.useCallback(() => {
+    const latestId = store.data.audit[0]?.id || '';
+    if (!latestId) return;
+    setLastSeenAuditId(latestId);
+    try {
+      localStorage.setItem(LAST_SEEN_AUDIT_KEY, latestId);
+    } catch {
+      // ignore
+    }
+  }, [store.data.audit]);
 
   useEffect(() => {
     const unsub = subscribeSaasConfig(setSaasConfig);
@@ -218,15 +246,27 @@ export default function App() {
         >
           <div className="flex items-center justify-between gap-2 min-h-[42px]">
             <div className="flex items-center gap-2.5 min-w-0">
-              <div
-                className="w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0 font-serif-display text-[14px] font-bold text-[#FFFDF9]"
+              <button
+                type="button"
+                onClick={() => {
+                  if (isAdmin) setAdminOpen(true);
+                  else setTab('today');
+                }}
+                className="relative w-9 h-9 rounded-[11px] flex items-center justify-center shrink-0 font-serif-display text-[14px] font-bold text-[#FFFDF9] press"
                 style={{
                   background: 'linear-gradient(155deg, #243428 0%, #17221A 100%)',
                   boxShadow: '0 2px 8px rgba(23,34,26,0.22)'
                 }}
+                title={isAdmin ? 'Open Founder Console' : farmName}
               >
                 MS
-              </div>
+                {isAdmin && (
+                  <span
+                    className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#F7F2E8]"
+                    style={{ background: 'var(--emerald)' }}
+                  />
+                )}
+              </button>
               <div className="leading-tight min-w-0">
                 <div className="font-serif-display text-[18px] font-bold tracking-tight text-[var(--ink)] truncate">
                   {farmName}
@@ -249,22 +289,6 @@ export default function App() {
             </div>
 
             <div className="flex items-center gap-1.5 shrink-0">
-              {isAdmin && (
-                <button
-                  onClick={() => setAdminOpen(true)}
-                  className="h-9 px-2.5 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 press"
-                  style={{
-                    background: 'var(--gold-wash)',
-                    border: '1px solid rgba(229,163,43,0.45)',
-                    color: 'var(--gold-deep)'
-                  }}
-                  title="Founder Admin Console"
-                >
-                  <Shield className="w-3.5 h-3.5" />
-                  <span>Admin</span>
-                </button>
-              )}
-
               <button
                 onClick={() => setSheetModal({ open: true, kind: 'customers' })}
                 className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 press"
@@ -280,7 +304,10 @@ export default function App() {
               </button>
 
               <button
-                onClick={() => setSettingsSheet({ open: true, tab: 'audit' })}
+                onClick={() => {
+                  markAuditSeen();
+                  setSettingsSheet({ open: true, tab: 'audit' });
+                }}
                 className="relative w-9 h-9 rounded-full flex items-center justify-center press"
                 style={{
                   background: 'var(--porcelain)',
@@ -291,12 +318,12 @@ export default function App() {
                 aria-label="Activity History"
               >
                 <History className="w-4 h-4" />
-                {store.data.audit.length > 0 && (
+                {unseenAuditCount > 0 && (
                   <span
                     className="absolute -top-0.5 -right-0.5 min-w-[17px] h-[17px] px-1 rounded-full text-[10px] font-bold flex items-center justify-center tabular"
                     style={{ background: 'var(--gold)', color: 'var(--ink)' }}
                   >
-                    {store.data.audit.length}
+                    {unseenAuditCount}
                   </span>
                 )}
               </button>
@@ -385,6 +412,7 @@ export default function App() {
               }}
               onOpenAI={(mode) => setAiSheet({ open: true, mode })}
               onOpenYieldLog={() => setYieldModalOpen(true)}
+              onOpenSheetSync={() => setSheetModal({ open: true, kind: 'customers' })}
               onRestoreCustomer={(cid) => store.restoreDeliveryRegular(cid)}
               onCloseSession={() => store.closeAndAdvanceSession()}
             />
@@ -580,8 +608,10 @@ export default function App() {
           onClose={() => setSettingsSheet((s) => ({ ...s, open: false }))}
           onUpdateSettings={store.updateSettings}
           onUndoAudit={store.undoAudit}
+          onMarkAuditSeen={markAuditSeen}
           onResetDemo={store.resetToDemoData}
           onResetClean={store.resetToCleanFarm}
+          onClearSelective={store.clearSelectiveData}
           onImportJson={store.importJsonBackup}
           onConnectCloud={store.connectGoogleCloud}
           onDisconnectCloud={store.disconnectGoogleCloud}
