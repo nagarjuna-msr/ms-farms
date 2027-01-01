@@ -296,6 +296,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
 
             <div className="shrink-0 pl-2 border-l border-[var(--hairline)]">
               <button
+                data-tour="money-csv-btn"
                 type="button"
                 onClick={handleDownloadBalanceCsv}
                 className="w-9 h-9 rounded-full flex items-center justify-center press"
@@ -309,7 +310,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           </div>
 
           {/* L2 DARK ESPRESSO HERO CARD (One Hero Per Screen) */}
-          <section className="s-hero p-5 space-y-4">
+          <section data-tour="money-balance-hero" className="s-hero p-5 space-y-4">
             <div className="flex items-start justify-between gap-2">
               <div>
                 <div className="text-[11px] font-semibold uppercase tracking-[0.07em] text-[#FFFDF9]/60">
@@ -488,6 +489,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
 
             {billItems.length > 0 && (
               <button
+                data-tour="money-bills-queue"
                 type="button"
                 onClick={openQueue}
                 className="w-full h-11 rounded-[12px] text-[14px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-2 press"
@@ -513,12 +515,13 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
 
           {/* Clean Accordion Customer Bill Rows (Tap row -> reveals actions cleanly!) */}
           <div className="space-y-2.5">
-            {filteredBills.map(({ customer, bill }) => {
+            {filteredBills.map(({ customer, bill }, billIdx) => {
               const isPaid = bill.balanceDue === 0 && bill.totalAmount > 0;
               const isOpen = expandedBillId === customer.id;
               return (
                 <div
                   key={customer.id}
+                  data-tour={billIdx === 0 ? 'money-first-bill' : undefined}
                   className="s-card px-4 py-3"
                   style={{
                     borderColor: isOpen ? 'var(--emerald)' : undefined,

@@ -12,19 +12,28 @@ export interface ParsedMedicinesResult {
   skippedRows: number;
 }
 
+export type CustomerImportMode = 'update' | 'replace' | 'add';
+
+export interface CustomerMergeResult {
+  nextCustomers: Customer[];
+  added: number;
+  updated: number;
+  replacedCount: number;
+}
+
 // =============================================================================
-// DELIMITER & RFC-4180 CSV / TSV / MULTI-SPACE ROW SPLITTER
+// RFC-4180 MULTILINE-SAFE CSV / TSV / MULTI-SPACE TABLE PARSER
 // =============================================================================
 export function detectDelimiter(lines: string[]): '\t' | ',' | ';' | '|' | 'spaces' {
-  const sample = lines.slice(0, 6);
+  const sample = lines.slice(0, 8);
   const tabCount = sample.reduce((s, l) => s + (l.match(/\t/g)?.length || 0), 0);
-  if (tabCount >= sample.length) return '\t';
+  if (tabCount >= Math.max(1, sample.length - 1)) return '\t';
   const commaCount = sample.reduce((s, l) => s + (l.match(/,/g)?.length || 0), 0);
-  if (commaCount >= sample.length) return ',';
+  if (commaCount >= Math.max(1, sample.length - 1)) return ',';
   const semiCount = sample.reduce((s, l) => s + (l.match(/;/g)?.length || 0), 0);
-  if (semiCount >= sample.length) return ';';
+  if (semiCount >= Math.max(1, sample.length - 1)) return ';';
   const pipeCount = sample.reduce((s, l) => s + (l.match(/\|/g)?.length || 0), 0);
-  if (pipeCount >= sample.length) return '|';
+  if (pipeCount >= Math.max(1, sample.length - 1)) return '|';
   return 'spaces';
 }
 
@@ -61,9 +70,83 @@ export function splitRow(line: string, delim: '\t' | ',' | ';' | '|' | 'spaces')
   return out;
 }
 
+/**
+ * Parses full CSV/TSV text into rows while properly respecting quoted cells that
+ * contain embedded newlines (common in Google Sheets exports).
+ */
+export function parseDelimitedRows(rawText: string, delim: '\t' | ',' | ';' | '|' | 'spaces'): string[][] {
+  if (delim === 'spaces' || delim === '\t') {
+    return rawText
+      .split(/\r?\n/)
+      .map((l) => l.trim())
+      .filter(Boolean)
+      .map((l) => splitRow(l, delim));
+  }
+
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cur = '';
+  let inQuotes = false;
+
+  for (let i = 0; i < rawText.length; i++) {
+    const ch = rawText[i];
+    if (ch === '"') {
+      if (inQuotes && rawText[i + 1] === '"') {
+        cur += '"';
+        i++;
+      } else {
+        inQuotes = !inQuotes;
+      }
+    } else if (ch === delim && !inQuotes) {
+      row.push(cur.trim());
+      cur = '';
+    } else if ((ch === '\n' || ch === '\r') && !inQuotes) {
+      if (ch === '\r' && rawText[i + 1] === '\n') i++;
+      row.push(cur.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cur = '';
+    } else {
+      cur += ch;
+    }
+  }
+  if (cur.length > 0 || row.length > 0) {
+    row.push(cur.trim());
+    if (row.some((c) => c.length > 0)) rows.push(row);
+  }
+  return rows;
+}
+
 // =============================================================================
-// FIELD NORMALIZERS
+// STRICT PHONE & FIELD NORMALIZERS (NEVER RETURNS "+", "+91", OR DUMMY NUMBERS!)
 // =============================================================================
+const DUMMY_PHONES = new Set([
+  '0000000000',
+  '1111111111',
+  '2222222222',
+  '3333333333',
+  '4444444444',
+  '5555555555',
+  '6666666666',
+  '7777777777',
+  '8888888888',
+  '9999999999',
+  '1234567890',
+  '0123456789'
+]);
+
+export function normalizeIndianPhone(raw: string | undefined): string {
+  if (!raw) return '';
+  let digits = raw.replace(/\D/g, '');
+  // Strip Indian country code prefix if 12 digits starting with 91 or 11 digits starting with 0
+  if (digits.length === 12 && digits.startsWith('91')) digits = digits.slice(2);
+  else if (digits.length === 11 && digits.startsWith('0')) digits = digits.slice(1);
+  // Require at least 10 valid digits (prevents "+", "+91", "0", "1" from ever being stored as a phone!)
+  if (digits.length < 10 || digits.length > 13) return '';
+  if (DUMMY_PHONES.has(digits)) return '';
+  return digits;
+}
+
 export function parseMilkType(raw: string | undefined): MilkType {
   if (!raw) return 'buffalo';
   const s = raw.toLowerCase().trim();
@@ -77,8 +160,8 @@ function isMilkTypeToken(raw: string): boolean {
 }
 
 function isPhoneToken(raw: string): boolean {
-  const digits = raw.replace(/\D/g, '');
-  return digits.length >= 7 && digits.length <= 13 && /^[\d\s+\-()]+$/.test(raw.trim());
+  const digits = normalizeIndianPhone(raw);
+  return digits.length >= 10 && /^[\d\s+\-()]+$/.test(raw.trim());
 }
 
 function isSerialToken(raw: string): boolean {
@@ -88,9 +171,13 @@ function isSerialToken(raw: string): boolean {
 function parseQtyValue(raw: string | undefined): number | null {
   if (!raw) return null;
   const trimmed = raw.trim().toLowerCase();
-  if (!trimmed || trimmed === '-' || trimmed === 'nil' || trimmed === 'none' || trimmed === 'off') return 0;
-  if (trimmed === '1/2' || trimmed === 'half') return 0.5;
-  const cleaned = trimmed.replace(/(?:liters?|litres?|ltrs?|l|m|e)$/gi, '').trim();
+  if (!trimmed || trimmed === '-' || trimmed === 'nil' || trimmed === 'none' || trimmed === 'off' || trimmed === 'no') {
+    return 0;
+  }
+  if (trimmed === '1/2' || trimmed === 'half' || trimmed === '½') return 0.5;
+  if (trimmed === '1 1/2' || trimmed === '1½') return 1.5;
+  if (trimmed === '2 1/2' || trimmed === '2½') return 2.5;
+  const cleaned = trimmed.replace(/(?:liters?|litres?|ltrs?|ltr|l|m|e)$/gi, '').trim();
   if (!/^\d+(?:\.\d+)?$/.test(cleaned)) return null;
   const n = parseFloat(cleaned);
   return Number.isFinite(n) && n >= 0 && n <= 200 ? +n.toFixed(1) : null;
@@ -99,7 +186,6 @@ function parseQtyValue(raw: string | undefined): number | null {
 function parseCombinedQty(raw: string | undefined): { morning: number; evening: number } | null {
   if (!raw) return null;
   const s = raw.trim();
-  // Matches "1.0/0.5", "1M / 0.5E", "1.5 + 0.5", "1M 0.5E"
   const m = s.match(/(\d+(?:\.\d+)?)\s*(?:l|m)?\s*[/+,&\s]\s*(\d+(?:\.\d+)?)\s*(?:l|e)?/i);
   if (!m) return null;
   const morn = parseFloat(m[1]);
@@ -110,13 +196,6 @@ function parseCombinedQty(raw: string | undefined): { morning: number; evening: 
   return null;
 }
 
-function cleanPhone(raw: string | undefined): string {
-  if (!raw) return '';
-  return raw.replace(/[^\d+]/g, '').slice(0, 16);
-}
-
-// Smart single-line parser when user pastes space-separated lines without tabs/commas
-// e.g. "Ramesh Goud 9848011111 Buffalo 1.0 0.5 Gandhi Nagar"
 function parseSingleSpaceCustomerLine(line: string): Omit<Customer, 'id' | 'active'> | null {
   let working = line.trim().replace(/^\d{1,3}[.)]\s+/, '');
   if (!working) return null;
@@ -124,7 +203,7 @@ function parseSingleSpaceCustomerLine(line: string): Omit<Customer, 'id' | 'acti
   let phone = '';
   const phoneMatch = working.match(/(?:\+91[\s-]?)?\b\d{10}\b/);
   if (phoneMatch) {
-    phone = cleanPhone(phoneMatch[0]);
+    phone = normalizeIndianPhone(phoneMatch[0]);
     working = `${working.slice(0, phoneMatch.index)} | ${working.slice((phoneMatch.index || 0) + phoneMatch[0].length)}`;
   }
 
@@ -164,7 +243,7 @@ function parseSingleSpaceCustomerLine(line: string): Omit<Customer, 'id' | 'acti
 }
 
 // =============================================================================
-// HEADER-AWARE + SMART CUSTOMER TABLE PARSER
+// HEADER-AWARE + MULTI-ROW SCANNING CUSTOMER TABLE PARSER
 // =============================================================================
 interface CustomerColMap {
   name?: number;
@@ -192,7 +271,10 @@ function detectCustomerHeaders(cells: string[]): CustomerColMap | null {
     } else if (map.name === undefined && /(^name$|customer|client|member|party|home)/.test(h)) {
       map.name = idx;
       matched++;
-    } else if (map.phone === undefined && /(phone|mobile|whatsapp|contact|number|tel|cell|^ph$)/.test(h)) {
+    } else if (
+      map.phone === undefined &&
+      /(phone|mobile|whatsapp|contact|tel|cell|\bph\b|\bmob\b|ph\s*no|mob\s*no|wa\s*no)/.test(h)
+    ) {
       map.phone = idx;
       matched++;
     } else if (map.milkType === undefined && /(milk\s*type|milktype|^milk$|^type$|buffalo|cow|b\/c|category)/.test(h)) {
@@ -201,7 +283,10 @@ function detectCustomerHeaders(cells: string[]): CustomerColMap | null {
     } else if (map.combinedQty === undefined && /(m\/e|morning\/evening|m\s*&\s*e|am\/pm)/.test(h)) {
       map.combinedQty = idx;
       matched++;
-    } else if (map.morning === undefined && /(morning|mrng|morn|^am$|^m$|morning\s*l|morningl|daily|qty|quantity|liters|litres)/.test(h)) {
+    } else if (
+      map.morning === undefined &&
+      /(morning|mrng|morn|^am$|^m$|morning\s*l|morningl|daily|qty|quantity|liters|litres)/.test(h)
+    ) {
       map.morning = idx;
       matched++;
     } else if (map.evening === undefined && /(evening|evng|eve|^pm$|^e$|evening\s*l|eveningl)/.test(h)) {
@@ -216,7 +301,6 @@ function detectCustomerHeaders(cells: string[]): CustomerColMap | null {
     }
   });
 
-  // Require at least 2 recognized header columns (with Name or at least 2 distinct farm columns)
   if (matched >= 2 && (map.name !== undefined || map.phone !== undefined || map.morning !== undefined)) {
     return map;
   }
@@ -224,26 +308,41 @@ function detectCustomerHeaders(cells: string[]): CustomerColMap | null {
 }
 
 export function parseCustomersTable(rawText: string): ParsedCustomersResult {
-  const lines = rawText
+  const nonEmptyLines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  if (lines.length === 0) {
+  if (nonEmptyLines.length === 0) {
     return { items: [], detectedMode: 'smart', skippedRows: 0 };
   }
 
-  const delim = detectDelimiter(lines);
-  const firstCells = splitRow(lines[0], delim);
-  const headerMap = firstCells.length >= 2 ? detectCustomerHeaders(firstCells) : null;
-  const dataLines = headerMap ? lines.slice(1) : lines;
+  const delim = detectDelimiter(nonEmptyLines);
+  const allRows = parseDelimitedRows(rawText, delim);
+  if (allRows.length === 0) {
+    return { items: [], detectedMode: 'smart', skippedRows: 0 };
+  }
+
+  // Scan first 5 rows so decorative Sheet title rows ("MS FARMS CUSTOMER LIST") never break header matching!
+  let headerRowIdx = -1;
+  let headerMap: CustomerColMap | null = null;
+  for (let r = 0; r < Math.min(5, allRows.length); r++) {
+    if (allRows[r].length >= 2) {
+      const detected = detectCustomerHeaders(allRows[r]);
+      if (detected) {
+        headerRowIdx = r;
+        headerMap = detected;
+        break;
+      }
+    }
+  }
+
+  const dataRows = headerRowIdx >= 0 ? allRows.slice(headerRowIdx + 1) : allRows;
 
   const items: Array<Omit<Customer, 'id' | 'active'>> = [];
   let skippedRows = 0;
 
-  for (const line of dataLines) {
-    const cells = splitRow(line, delim);
-
+  for (const cells of dataRows) {
     // Case 1: Single unsplit line (e.g. space-separated typed/copied from WhatsApp)
     if (cells.length === 1) {
       const parsed = parseSingleSpaceCustomerLine(cells[0]);
@@ -256,7 +355,7 @@ export function parseCustomersTable(rawText: string): ParsedCustomersResult {
     if (headerMap) {
       const nameIdx = headerMap.name ?? (headerMap.sno === 0 ? 1 : 0);
       const name = (cells[nameIdx] || '').trim();
-      if (!name || /^(name|customer|total|grand total)$/i.test(name)) {
+      if (!name || /^(name|customer|customer name|total|grand total|sum)$/i.test(name)) {
         skippedRows++;
         continue;
       }
@@ -295,7 +394,7 @@ export function parseCustomersTable(rawText: string): ParsedCustomersResult {
 
       items.push({
         name,
-        phone: headerMap.phone !== undefined ? cleanPhone(cells[headerMap.phone]) : '',
+        phone: headerMap.phone !== undefined ? normalizeIndianPhone(cells[headerMap.phone]) : '',
         milkType: headerMap.milkType !== undefined ? parseMilkType(cells[headerMap.milkType]) : 'buffalo',
         morningRegular,
         eveningRegular,
@@ -306,7 +405,7 @@ export function parseCustomersTable(rawText: string): ParsedCustomersResult {
       continue;
     }
 
-    // Case 3: Headerless smart row detection (handles S.No, missing phone, Buffalo/Cow in any column!)
+    // Case 3: Headerless smart row detection
     let startIdx = 0;
     if (cells.length >= 3 && isSerialToken(cells[0]) && !isSerialToken(cells[1])) {
       startIdx = 1;
@@ -327,7 +426,7 @@ export function parseCustomersTable(rawText: string): ParsedCustomersResult {
       const cell = (row[i] || '').trim();
       if (!cell) continue;
       if (!phone && isPhoneToken(cell)) {
-        phone = cleanPhone(cell);
+        phone = normalizeIndianPhone(cell);
       } else if (isMilkTypeToken(cell)) {
         milkType = parseMilkType(cell);
       } else {
@@ -360,6 +459,134 @@ export function parseCustomersTable(rawText: string): ParsedCustomersResult {
     items,
     detectedMode: headerMap ? 'headers' : 'smart',
     skippedRows
+  };
+}
+
+// =============================================================================
+// PURE, ZERO-COLLAPSE BATCH MERGER (FIXES 47 -> 1 BUG PERMANENTLY!)
+// =============================================================================
+function normNameKey(name: string): string {
+  return name.trim().toLowerCase().replace(/\s+/g, ' ');
+}
+
+export function mergeCustomersBatch(
+  existing: Customer[],
+  incoming: Array<Omit<Customer, 'id' | 'active'>>,
+  mode: CustomerImportMode,
+  batchTs = Date.now()
+): CustomerMergeResult {
+  if (incoming.length === 0) {
+    return { nextCustomers: existing, added: 0, updated: 0, replacedCount: 0 };
+  }
+
+  // Count how many times each valid 10-digit phone appears in existing & incoming.
+  // Only match by phone when the phone is UNIQUE (prevents family/shared or dummy phones from collapsing rows!)
+  const existingPhoneCounts = new Map<string, number>();
+  for (const c of existing) {
+    const p = normalizeIndianPhone(c.phone);
+    if (p) existingPhoneCounts.set(p, (existingPhoneCounts.get(p) || 0) + 1);
+  }
+  const incomingPhoneCounts = new Map<string, number>();
+  for (const it of incoming) {
+    const p = normalizeIndianPhone(it.phone);
+    if (p) incomingPhoneCounts.set(p, (incomingPhoneCounts.get(p) || 0) + 1);
+  }
+
+  // Mode 1: REPLACE — cleanly replaces current list with the imported sheet in exact sheet order,
+  // while preserving existing Customer IDs where names match so past payments remain linked.
+  if (mode === 'replace') {
+    const byName = new Map<string, Customer>();
+    for (const c of existing) {
+      const k = normNameKey(c.name);
+      if (!byName.has(k)) byName.set(k, c);
+    }
+    const usedIds = new Set<string>();
+    const replacedList: Customer[] = incoming.map((item, idx) => {
+      const prevMatch = byName.get(normNameKey(item.name));
+      const reuseId = prevMatch && !usedIds.has(prevMatch.id) ? prevMatch.id : null;
+      if (reuseId) usedIds.add(reuseId);
+      return {
+        ...item,
+        phone: normalizeIndianPhone(item.phone),
+        id: reuseId || `cust-imp-${batchTs}-${idx}`,
+        active: true
+      };
+    });
+    return {
+      nextCustomers: replacedList,
+      added: replacedList.length,
+      updated: 0,
+      replacedCount: existing.length
+    };
+  }
+
+  // Mode 2: ADD ALL — keeps all existing customers and prepends incoming in exact top-to-bottom sheet order.
+  if (mode === 'add') {
+    const newOnes: Customer[] = incoming.map((item, idx) => ({
+      ...item,
+      phone: normalizeIndianPhone(item.phone),
+      id: `cust-imp-${batchTs}-${idx}`,
+      active: true
+    }));
+    return {
+      nextCustomers: [...newOnes, ...existing],
+      added: newOnes.length,
+      updated: 0,
+      replacedCount: 0
+    };
+  }
+
+  // Mode 3: UPDATE EXISTING & ADD NEW — matches ONLY against PRE-EXISTING customers (NEVER intra-batch overwrite!)
+  const updatedExisting = existing.map((c) => ({ ...c }));
+  const matchedExistingIndices = new Set<number>();
+  const newlyAdded: Customer[] = [];
+  let updated = 0;
+
+  incoming.forEach((item, idx) => {
+    const cleanP = normalizeIndianPhone(item.phone);
+    const key = normNameKey(item.name);
+
+    // 1. Exact name match among unmatched pre-existing customers
+    let matchIdx = updatedExisting.findIndex(
+      (c, i) => !matchedExistingIndices.has(i) && normNameKey(c.name) === key
+    );
+
+    // 2. Fallback: unique valid 10-digit phone match among unmatched pre-existing customers
+    if (
+      matchIdx === -1 &&
+      cleanP &&
+      existingPhoneCounts.get(cleanP) === 1 &&
+      incomingPhoneCounts.get(cleanP) === 1
+    ) {
+      matchIdx = updatedExisting.findIndex(
+        (c, i) => !matchedExistingIndices.has(i) && normalizeIndianPhone(c.phone) === cleanP
+      );
+    }
+
+    if (matchIdx >= 0) {
+      matchedExistingIndices.add(matchIdx);
+      updatedExisting[matchIdx] = {
+        ...updatedExisting[matchIdx],
+        ...item,
+        phone: cleanP || updatedExisting[matchIdx].phone,
+        active: true
+      };
+      updated++;
+    } else {
+      newlyAdded.push({
+        ...item,
+        phone: cleanP,
+        id: `cust-imp-${batchTs}-${idx}`,
+        active: true
+      });
+    }
+  });
+
+  return {
+    nextCustomers: [...newlyAdded, ...updatedExisting],
+    added: newlyAdded.length,
+    updated,
+    replacedCount: 0
   };
 }
 
@@ -425,25 +652,40 @@ function detectMedicineHeaders(cells: string[]): MedColMap | null {
 }
 
 export function parseMedicinesTable(rawText: string): ParsedMedicinesResult {
-  const lines = rawText
+  const nonEmptyLines = rawText
     .split(/\r?\n/)
     .map((l) => l.trim())
     .filter(Boolean);
 
-  if (lines.length === 0) {
+  if (nonEmptyLines.length === 0) {
     return { items: [], detectedMode: 'smart', skippedRows: 0 };
   }
 
-  const delim = detectDelimiter(lines);
-  const firstCells = splitRow(lines[0], delim);
-  const headerMap = firstCells.length >= 2 ? detectMedicineHeaders(firstCells) : null;
-  const dataLines = headerMap ? lines.slice(1) : lines;
+  const delim = detectDelimiter(nonEmptyLines);
+  const allRows = parseDelimitedRows(rawText, delim);
+  if (allRows.length === 0) {
+    return { items: [], detectedMode: 'smart', skippedRows: 0 };
+  }
+
+  let headerRowIdx = -1;
+  let headerMap: MedColMap | null = null;
+  for (let r = 0; r < Math.min(5, allRows.length); r++) {
+    if (allRows[r].length >= 2) {
+      const detected = detectMedicineHeaders(allRows[r]);
+      if (detected) {
+        headerRowIdx = r;
+        headerMap = detected;
+        break;
+      }
+    }
+  }
+
+  const dataRows = headerRowIdx >= 0 ? allRows.slice(headerRowIdx + 1) : allRows;
 
   const items: Array<Omit<Medicine, 'id' | 'updatedAt'>> = [];
   let skippedRows = 0;
 
-  for (const line of dataLines) {
-    const cells = splitRow(line, delim);
+  for (const cells of dataRows) {
     if (cells.length === 0) {
       skippedRows++;
       continue;
@@ -501,7 +743,6 @@ export function resolveGoogleSheetCsvUrl(rawUrl: string): string | null {
   const trimmed = rawUrl.trim();
   if (!trimmed) return null;
 
-  // 1. Google Sheets "Publish to the web" URL: /spreadsheets/d/e/2PACX-.../pub...
   const pubMatch = trimmed.match(/^(https:\/\/docs\.google\.com\/spreadsheets\/d\/e\/[a-zA-Z0-9-_]+)/);
   if (pubMatch) {
     const gidMatch = trimmed.match(/[?#&]gid=(\d+)/);
@@ -509,7 +750,6 @@ export function resolveGoogleSheetCsvUrl(rawUrl: string): string | null {
     return `${pubMatch[1]}/pub?output=csv${gidPart}`;
   }
 
-  // 2. Standard Google Sheets URL: /spreadsheets/d/{SHEET_ID}/...
   const idMatch = trimmed.match(/\/spreadsheets\/d\/([a-zA-Z0-9-_]{15,})/);
   if (idMatch) {
     const gidMatch = trimmed.match(/[?#&]gid=(\d+)/);
@@ -517,7 +757,6 @@ export function resolveGoogleSheetCsvUrl(rawUrl: string): string | null {
     return `https://docs.google.com/spreadsheets/d/${idMatch[1]}/gviz/tq?tqx=out:csv${gidPart}`;
   }
 
-  // 3. Direct HTTPS CSV / TSV link
   if (/^https?:\/\/.+\.(?:csv|tsv)(?:\?.*)?$/i.test(trimmed)) {
     return trimmed;
   }

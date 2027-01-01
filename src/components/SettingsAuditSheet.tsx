@@ -49,6 +49,7 @@ interface SettingsAuditSheetProps {
   onConnectCloud: () => Promise<void>;
   onDisconnectCloud: () => Promise<void>;
   onOpenSheetSync: () => void;
+  onOpenDemos?: () => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -82,6 +83,7 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   onConnectCloud,
   onDisconnectCloud,
   onOpenSheetSync,
+  onOpenDemos,
   onShowToast
 }) => {
   const [tab, setTab] = useState<'settings' | 'audit'>(initialTab);
@@ -276,6 +278,28 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                   </button>
                 )}
               </div>
+
+              {/* Interactive Guided Demos Entry */}
+              {onOpenDemos && (
+                <div className="s-card p-3.5 flex items-center justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      Interactive Guides (10 Demos)
+                    </div>
+                    <div className="text-[11.5px] text-[var(--ink-soft)] truncate">
+                      Live step-by-step walkthroughs for sheets, bills &amp; herd
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={onOpenDemos}
+                    className="h-9 px-3.5 rounded-[10px] text-[12px] font-semibold shrink-0 press"
+                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                  >
+                    Open
+                  </button>
+                </div>
+              )}
 
               {/* Native Founder Workspace Switcher */}
               {(isAdmin || !firebaseReady) && (

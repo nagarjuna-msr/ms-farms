@@ -40,6 +40,7 @@ import {
   overrideKey,
   syncAnimalEarliestVaccine
 } from '../utils/farmMath';
+import { mergeCustomersBatch, type CustomerImportMode } from '../utils/sheetParser';
 import {
   initFirebaseIfConfigured,
   pullFarmFromCloud,
@@ -508,50 +509,16 @@ export function useFarmStore() {
   );
 
   const upsertCustomersBatch = useCallback(
-    (items: Array<Omit<Customer, 'id' | 'active'>>, mode: 'add' | 'update') => {
+    (items: Array<Omit<Customer, 'id' | 'active'>>, mode: CustomerImportMode) => {
       if (items.length === 0) return;
-      // Compute accurate toast counts cleanly against current snapshot (avoids React updater timing bug)
-      const simList = [...data.customers];
-      let added = 0;
-      let updated = 0;
-      for (const item of items) {
-        const matchIdx =
-          mode === 'update'
-            ? simList.findIndex(
-                (c) =>
-                  c.name.toLowerCase() === item.name.toLowerCase() ||
-                  (item.phone && c.phone && c.phone.replace(/\D/g, '') === item.phone.replace(/\D/g, ''))
-              )
-            : -1;
-        if (matchIdx >= 0) updated++;
-        else added++;
-      }
-
       const batchTs = Date.now();
+      const preview = mergeCustomersBatch(data.customers, items, mode, batchTs);
+
       setData((prev) => {
-        const nextList = [...prev.customers];
-        items.forEach((item, idx) => {
-          const matchIdx =
-            mode === 'update'
-              ? nextList.findIndex(
-                  (c) =>
-                    c.name.toLowerCase() === item.name.toLowerCase() ||
-                    (item.phone && c.phone && c.phone.replace(/\D/g, '') === item.phone.replace(/\D/g, ''))
-                )
-              : -1;
-          if (matchIdx >= 0) {
-            nextList[matchIdx] = { ...nextList[matchIdx], ...item, active: true };
-          } else {
-            nextList.unshift({
-              ...item,
-              id: `cust-imp-${batchTs}-${idx}-${Math.floor(Math.random() * 999)}`,
-              active: true
-            });
-          }
-        });
+        const merged = mergeCustomersBatch(prev.customers, items, mode, batchTs);
         return {
           ...prev,
-          customers: nextList,
+          customers: merged.nextCustomers,
           settings: {
             ...prev.settings,
             googleSheetLastSync: `${todayISO()}, ${nowTimeLabel()}`
@@ -559,7 +526,15 @@ export function useFarmStore() {
           lastUpdatedAt: new Date().toISOString()
         };
       });
-      showToast(`Customers synced: ${added} added${updated ? `, ${updated} updated` : ''} ✓`);
+
+      if (mode === 'replace') {
+        showToast(`Replaced list with ${preview.added} customers ✓`);
+      } else {
+        const parts: string[] = [];
+        if (preview.added > 0) parts.push(`${preview.added} added`);
+        if (preview.updated > 0) parts.push(`${preview.updated} updated`);
+        showToast(`Customers synced: ${parts.join(', ') || `${items.length} processed`} ✓`);
+      }
     },
     [data.customers, showToast]
   );

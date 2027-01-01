@@ -2,11 +2,11 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   Check,
-  Copy,
+  ClipboardList,
   Download,
   ExternalLink,
   FileSpreadsheet,
-  Info,
+  Link2,
   RefreshCw,
   Sparkles,
   Upload,
@@ -15,22 +15,30 @@ import {
 import type { Customer, Medicine } from '../types';
 import { extractCustomersFromPhoto, type ExtractedCustomerRow } from '../services/aiService';
 import { fetchGoogleSheetCsv } from '../services/saasService';
-import { parseCustomersTable, parseMedicinesTable, resolveGoogleSheetCsvUrl } from '../utils/sheetParser';
+import {
+  parseCustomersTable,
+  parseMedicinesTable,
+  resolveGoogleSheetCsvUrl,
+  type CustomerImportMode
+} from '../utils/sheetParser';
 import { ModalSheet } from './ModalSheet';
 import { UnderlineTabs } from './UIPrimitives';
 
 export type ImportEntityKind = 'customers' | 'medicines';
+export type ImportMethodTab = 'link' | 'paste' | 'photo';
 
 interface PasteImportSheetProps {
   open: boolean;
   kind: ImportEntityKind;
+  initialMethod?: ImportMethodTab;
+  existingCustomerCount?: number;
   sheetUrl?: string;
   lastSync?: string;
   masterSheetCopyUrl?: string;
   geminiApiKey?: string;
   onSaveSheetUrl?: (url: string) => void;
   onClose: () => void;
-  onImportCustomers?: (items: Array<Omit<Customer, 'id' | 'active'>>, mode: 'add' | 'update') => void;
+  onImportCustomers?: (items: Array<Omit<Customer, 'id' | 'active'>>, mode: CustomerImportMode) => void;
   onImportMedicines?: (items: Array<Omit<Medicine, 'id' | 'updatedAt'>>, mode: 'add' | 'update') => void;
 }
 
@@ -61,6 +69,8 @@ function downloadStarterCsv(kind: ImportEntityKind) {
 export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   open,
   kind,
+  initialMethod = 'link',
+  existingCustomerCount = 0,
   sheetUrl = '',
   lastSync = '',
   masterSheetCopyUrl = '',
@@ -71,16 +81,16 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   onImportMedicines
 }) => {
   const [activeKind, setActiveKind] = useState<ImportEntityKind>(kind);
-  const [inputMode, setInputMode] = useState<'sheet' | 'photo'>('sheet');
+  const [method, setMethod] = useState<ImportMethodTab>(initialMethod);
   const [urlInput, setUrlInput] = useState(sheetUrl);
   const [rawText, setRawText] = useState('');
   const [excludedIndices, setExcludedIndices] = useState<Set<number>>(new Set());
-  const [mode, setMode] = useState<'update' | 'add'>('update');
-  const [copied, setCopied] = useState(false);
+  const [customerMode, setCustomerMode] = useState<CustomerImportMode>('update');
+  const [medMode, setMedMode] = useState<'update' | 'add'>('update');
 
   // Live Google Sheet fetch state
   const [fetchingSheet, setFetchingSheet] = useState(false);
-  const [sheetStatusMsg, setSheetStatusMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
+  const [statusMsg, setStatusMsg] = useState<{ tone: 'ok' | 'err'; text: string } | null>(null);
 
   // Notebook / Register Photo OCR state
   const [scanningPhoto, setScanningPhoto] = useState(false);
@@ -93,12 +103,13 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   useEffect(() => {
     if (open) {
       setActiveKind(kind);
+      setMethod(kind === 'medicines' && initialMethod === 'photo' ? 'link' : initialMethod);
       setUrlInput(sheetUrl);
-      setSheetStatusMsg(null);
+      setStatusMsg(null);
       setPhotoError(null);
       setExcludedIndices(new Set());
     }
-  }, [open, kind, sheetUrl]);
+  }, [open, kind, initialMethod, sheetUrl]);
 
   const parsedCustomersRes = useMemo(() => {
     if (activeKind !== 'customers' || !rawText.trim()) {
@@ -127,38 +138,34 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   const selectedPhotoCustomers = useMemo(() => photoRows.filter((r) => r.selected), [photoRows]);
 
   const validCount =
-    inputMode === 'photo'
+    method === 'photo'
       ? selectedPhotoCustomers.length
       : activeKind === 'customers'
         ? activeCustomers.length
         : activeMedicines.length;
 
+  const buffaloCount = useMemo(
+    () =>
+      (method === 'photo' ? selectedPhotoCustomers : activeCustomers).filter((c) => c.milkType === 'buffalo').length,
+    [method, selectedPhotoCustomers, activeCustomers]
+  );
+  const cowCount = validCount - buffaloCount;
+
   const handleLoadSample = () => {
     const tpl = activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV;
     setRawText(tpl);
     setExcludedIndices(new Set());
-    setSheetStatusMsg({ tone: 'ok', text: 'Sample loaded! Edit rows or tap Import below.' });
-  };
-
-  const handleCopyTemplate = async () => {
-    const tpl = activeKind === 'customers' ? CUSTOMER_TEMPLATE_TSV : MEDICINE_TEMPLATE_TSV;
-    try {
-      await navigator.clipboard.writeText(tpl);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 1800);
-    } catch {
-      handleLoadSample();
-    }
+    setStatusMsg({ tone: 'ok', text: 'Sample loaded! Check preview below and tap Import.' });
   };
 
   const handleFetchGoogleSheet = async (overrideUrl?: string) => {
     const target = (overrideUrl ?? urlInput).trim();
     if (!target) {
-      setSheetStatusMsg({ tone: 'err', text: 'Paste a Google Sheet link first.' });
+      setStatusMsg({ tone: 'err', text: 'Paste a Google Sheet link first.' });
       return;
     }
     setFetchingSheet(true);
-    setSheetStatusMsg(null);
+    setStatusMsg(null);
     try {
       const csv = await fetchGoogleSheetCsv(target);
       setRawText(csv);
@@ -167,20 +174,20 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       const count =
         activeKind === 'customers' ? parseCustomersTable(csv).items.length : parseMedicinesTable(csv).items.length;
       if (count === 0) {
-        setSheetStatusMsg({
+        setStatusMsg({
           tone: 'err',
-          text: 'Sheet fetched, but 0 valid rows found. Check that columns include Name & Milk/Quantities.'
+          text: 'Sheet loaded, but 0 rows matched. Check that your sheet has a Name column.'
         });
       } else {
-        setSheetStatusMsg({
+        setStatusMsg({
           tone: 'ok',
-          text: `Fetched ${count} live rows from Google Sheet! Review below and tap Import.`
+          text: `Loaded ${count} rows from Google Sheet — check preview below & tap Import.`
         });
       }
     } catch (err) {
-      setSheetStatusMsg({
+      setStatusMsg({
         tone: 'err',
-        text: err instanceof Error ? err.message : 'Could not fetch sheet — copy & paste rows below instead.'
+        text: err instanceof Error ? err.message : 'Could not load sheet. Make sure Share is set to "Anyone with the link → Viewer".'
       });
     } finally {
       setFetchingSheet(false);
@@ -193,7 +200,12 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       const content = String(reader.result || '');
       setRawText(content);
       setExcludedIndices(new Set());
-      setSheetStatusMsg({ tone: 'ok', text: `Loaded ${file.name} — review preview below.` });
+      const count =
+        activeKind === 'customers' ? parseCustomersTable(content).items.length : parseMedicinesTable(content).items.length;
+      setStatusMsg({
+        tone: count > 0 ? 'ok' : 'err',
+        text: count > 0 ? `Loaded ${count} rows from ${file.name}.` : `No valid rows found in ${file.name}.`
+      });
     };
     reader.readAsText(file);
   };
@@ -208,7 +220,7 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
           { name: 'Padmavathi', phone: '9848066223', milkType: 'cow', morningRegular: 1.0, eveningRegular: 0, lane: 'Temple Street', selected: true },
           { name: 'Narasimha Rao', phone: '9848077334', milkType: 'buffalo', morningRegular: 2.0, eveningRegular: 1.0, lane: 'RTC Colony', selected: true }
         ]);
-        setPhotoError('Preview mode: Add your Gemini API Key in Settings to read real handwritten pages.');
+        setPhotoError('Preview mode: Add your free Gemini API Key in Settings to read real handwritten pages.');
         return;
       }
       const res = await extractCustomersFromPhoto(geminiApiKey, file);
@@ -228,7 +240,7 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     if (onSaveSheetUrl && urlInput.trim() !== sheetUrl) {
       onSaveSheetUrl(urlInput.trim());
     }
-    if (inputMode === 'photo' && onImportCustomers && selectedPhotoCustomers.length > 0) {
+    if (method === 'photo' && onImportCustomers && selectedPhotoCustomers.length > 0) {
       onImportCustomers(
         selectedPhotoCustomers.map((r) => ({
           name: r.name,
@@ -239,34 +251,31 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
           lane: r.lane,
           shedId: 'shed1'
         })),
-        mode
+        customerMode
       );
       setPhotoRows([]);
       onClose();
       return;
     }
     if (activeKind === 'customers' && onImportCustomers && activeCustomers.length > 0) {
-      onImportCustomers(activeCustomers, mode);
+      onImportCustomers(activeCustomers, customerMode);
       setRawText('');
       setExcludedIndices(new Set());
       onClose();
     } else if (activeKind === 'medicines' && onImportMedicines && activeMedicines.length > 0) {
-      onImportMedicines(activeMedicines, mode);
+      onImportMedicines(activeMedicines, medMode);
       setRawText('');
       setExcludedIndices(new Set());
       onClose();
     }
   };
 
-  const detectedMode =
-    activeKind === 'customers' ? parsedCustomersRes.detectedMode : parsedMedicinesRes.detectedMode;
-
   return (
     <ModalSheet
       open={open}
       onClose={onClose}
-      title="Quick Import & Sheet Sync"
-      subtitle="Dedicated Google Sheet, CSV upload, or Notebook Photo OCR"
+      title={activeKind === 'customers' ? 'Import Customers' : 'Import Vet Medicines'}
+      subtitle="Pick 1 easy method below — no manual typing needed"
       headerLeft={
         <span
           className="w-10 h-10 rounded-[12px] flex items-center justify-center shrink-0"
@@ -283,26 +292,231 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
           className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] disabled:opacity-40 press"
           style={{ background: 'var(--emerald)' }}
         >
-          Import {validCount || ''} {inputMode === 'photo' || activeKind === 'customers' ? 'Customers' : 'Medicines'}
+          {validCount > 0
+            ? `Import ${validCount} ${method === 'photo' || activeKind === 'customers' ? 'Customers' : 'Medicines'}`
+            : `Load ${activeKind === 'customers' ? 'Customers' : 'Medicines'} Above First`}
         </button>
       }
     >
       <div className="space-y-4">
-        {onImportCustomers && (
-          <UnderlineTabs
-            items={[
-              { id: 'sheet', label: 'Google Sheet / CSV' },
-              { id: 'photo', label: 'Scan Notebook Photo' }
-            ]}
-            activeId={inputMode}
-            onChange={(m) => {
-              setInputMode(m);
-              if (m === 'photo') setActiveKind('customers');
-            }}
-          />
+        {/* Clean Entity Switcher (Only if both handlers provided) */}
+        {onImportCustomers && onImportMedicines && (
+          <div className="grid grid-cols-2 gap-1.5 p-1 rounded-[12px]" style={{ background: 'var(--canvas-deep)' }}>
+            {(['customers', 'medicines'] as const).map((k) => {
+              const active = activeKind === k;
+              return (
+                <button
+                  key={k}
+                  type="button"
+                  onClick={() => {
+                    setActiveKind(k);
+                    if (k === 'medicines' && method === 'photo') setMethod('link');
+                    setRawText('');
+                    setExcludedIndices(new Set());
+                    setStatusMsg(null);
+                  }}
+                  className="h-9 rounded-[9px] text-[13px] font-semibold transition-all press"
+                  style={{
+                    background: active ? 'var(--porcelain)' : 'transparent',
+                    color: active ? 'var(--ink)' : 'var(--ink-soft)',
+                    boxShadow: active ? '0 1px 3px rgba(24,36,28,0.08)' : 'none'
+                  }}
+                >
+                  {k === 'customers' ? 'Customers' : 'Vet Medicines'}
+                </button>
+              );
+            })}
+          </div>
         )}
 
-        {inputMode === 'photo' ? (
+        {/* STEP 1: SINGLE-FOCUS 3-METHOD TABS (ZERO CONFUSION!) */}
+        <UnderlineTabs
+          items={
+            activeKind === 'customers'
+              ? [
+                  { id: 'link', label: 'Sheet Link' },
+                  { id: 'paste', label: 'Paste / CSV' },
+                  { id: 'photo', label: 'Photo Scan' }
+                ]
+              : [
+                  { id: 'link', label: 'Sheet Link' },
+                  { id: 'paste', label: 'Paste / CSV' }
+                ]
+          }
+          activeId={method}
+          onChange={(next) => {
+            setMethod(next as ImportMethodTab);
+            setStatusMsg(null);
+            setPhotoError(null);
+          }}
+        />
+
+        {/* ==================== METHOD 1: GOOGLE SHEET LINK ==================== */}
+        {method === 'link' && (
+          <div className="space-y-3.5">
+            <div className="s-card p-4 space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-[13px] font-semibold text-[var(--ink)] inline-flex items-center gap-1.5">
+                  <Link2 className="w-4 h-4 text-[var(--emerald)]" />
+                  Connect Google Sheet
+                </div>
+                {lastSync && (
+                  <span className="text-[11px] font-semibold text-[var(--emerald)]">Synced {lastSync}</span>
+                )}
+              </div>
+
+              <div className="text-[12.5px] text-[var(--ink-soft)] leading-relaxed">
+                In Google Sheets tap <strong className="text-[var(--ink)]">Share → Anyone with the link (Viewer)</strong>, copy link, and paste below:
+              </div>
+
+              <div className="flex gap-2">
+                <input
+                  value={urlInput}
+                  onChange={(e) => setUrlInput(e.target.value)}
+                  onPaste={(e) => {
+                    const pasted = e.clipboardData?.getData('text') || '';
+                    if (resolveGoogleSheetCsvUrl(pasted)) {
+                      window.setTimeout(() => void handleFetchGoogleSheet(pasted), 60);
+                    }
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter') {
+                      e.preventDefault();
+                      void handleFetchGoogleSheet();
+                    }
+                  }}
+                  placeholder="https://docs.google.com/spreadsheets/d/..."
+                  className="ms-input flex-1 text-[12.5px]"
+                />
+                <button
+                  type="button"
+                  disabled={fetchingSheet || !urlInput.trim()}
+                  onClick={() => void handleFetchGoogleSheet()}
+                  className="h-11 px-3.5 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 press"
+                  style={{ background: '#18241C' }}
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${fetchingSheet ? 'animate-spin' : ''}`} />
+                  {fetchingSheet ? 'Loading' : 'Load'}
+                </button>
+              </div>
+
+              <div className="pt-2 border-t border-[var(--hairline)] flex items-center justify-between gap-2 flex-wrap">
+                <span className="text-[12px] text-[var(--ink-faint)]">Don&apos;t have a sheet yet?</span>
+                <div className="flex items-center gap-2">
+                  {masterSheetCopyUrl && (
+                    <a
+                      href={masterSheetCopyUrl}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="text-[12px] font-semibold text-[var(--emerald)] inline-flex items-center gap-1 press"
+                    >
+                      <ExternalLink className="w-3.5 h-3.5" />
+                      Get Google Sheet Copy
+                    </a>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => downloadStarterCsv(activeKind)}
+                    className="text-[12px] font-semibold text-[var(--ink)] underline inline-flex items-center gap-1 press"
+                  >
+                    <Download className="w-3.5 h-3.5" />
+                    Starter Template
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {statusMsg && (
+              <div
+                className="rounded-xl px-3.5 py-2.5 text-[12.5px] font-medium leading-snug"
+                style={{
+                  background: statusMsg.tone === 'ok' ? 'var(--emerald-wash)' : 'var(--clay-wash)',
+                  color: statusMsg.tone === 'ok' ? 'var(--emerald)' : 'var(--clay)'
+                }}
+              >
+                {statusMsg.text}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== METHOD 2: PASTE OR UPLOAD CSV FILE ==================== */}
+        {method === 'paste' && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => csvFileInputRef.current?.click()}
+                className="flex-1 h-10 px-3 rounded-[11px] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
+              >
+                <Upload className="w-4 h-4 text-[var(--emerald)]" />
+                Upload CSV File
+              </button>
+              <button
+                type="button"
+                onClick={handleLoadSample}
+                className="h-10 px-3.5 rounded-[11px] text-[12.5px] font-semibold inline-flex items-center gap-1.5 press"
+                style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+              >
+                <Sparkles className="w-3.5 h-3.5 text-[var(--gold-deep)]" />
+                Try Sample
+              </button>
+              <input
+                ref={csvFileInputRef}
+                type="file"
+                accept=".csv,.tsv,.txt"
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) handleCsvFilePick(f);
+                  e.target.value = '';
+                }}
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <label className="text-[12px] font-medium text-[var(--ink-soft)] inline-flex items-center gap-1.5">
+                <ClipboardList className="w-3.5 h-3.5" />
+                Or copy rows from Google Sheets / Excel / WhatsApp &amp; paste:
+              </label>
+              <textarea
+                value={rawText}
+                onChange={(e) => {
+                  setRawText(e.target.value);
+                  setExcludedIndices(new Set());
+                }}
+                rows={5}
+                placeholder={
+                  activeKind === 'customers'
+                    ? 'Name, Phone, Buffalo/Cow, Morning, Evening, Street\nRamesh Goud, 9848011111, Buffalo, 1.0, 0.5, Gandhi Nagar'
+                    : 'Medicine, Form, Cause, Usage, Adult Dose, Calf Dose'
+                }
+                className="w-full p-3.5 rounded-[14px] text-[12.5px] font-mono outline-none resize-none"
+                style={{
+                  background: 'var(--porcelain)',
+                  border: '1px solid var(--hairline)',
+                  color: 'var(--ink)'
+                }}
+              />
+            </div>
+
+            {statusMsg && (
+              <div
+                className="rounded-xl px-3.5 py-2.5 text-[12.5px] font-medium leading-snug"
+                style={{
+                  background: statusMsg.tone === 'ok' ? 'var(--emerald-wash)' : 'var(--clay-wash)',
+                  color: statusMsg.tone === 'ok' ? 'var(--emerald)' : 'var(--clay)'
+                }}
+              >
+                {statusMsg.text}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* ==================== METHOD 3: NOTEBOOK PHOTO OCR ==================== */}
+        {method === 'photo' && (
           <div className="space-y-3.5">
             <input
               ref={photoInputRef}
@@ -317,19 +531,19 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
               }}
             />
 
-            <div className="s-tint-gold p-4 space-y-3 text-center">
+            <div className="s-card p-5 space-y-3 text-center">
               <div
                 className="w-12 h-12 rounded-2xl mx-auto flex items-center justify-center text-[#FFFDF9]"
-                style={{ background: 'var(--ink)' }}
+                style={{ background: '#18241C' }}
               >
-                <Camera className="w-5 h-5 text-[#F8CB6A]" />
+                <Camera className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <div className="text-[14px] font-semibold text-[var(--ink)]">
-                  Snap Milk Notebook or Customer Screenshot
+                <div className="text-[14.5px] font-semibold text-[var(--ink)]">
+                  Snap Milk Notebook or Customer List
                 </div>
-                <div className="text-[12px] text-[var(--ink-soft)]">
-                  AI reads names, buffalo/cow liters &amp; phone numbers in one shot — zero typing!
+                <div className="text-[12.5px] text-[var(--ink-soft)] leading-relaxed">
+                  Take a clear photo of your handwritten register or WhatsApp list — AI reads every name &amp; liter automatically.
                 </div>
               </div>
               <button
@@ -337,10 +551,10 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
                 disabled={scanningPhoto}
                 onClick={() => photoInputRef.current?.click()}
                 className="w-full h-11 rounded-[12px] text-[13.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-2 press disabled:opacity-60"
-                style={{ background: 'var(--emerald)' }}
+                style={{ background: '#18241C' }}
               >
                 <Camera className="w-4 h-4" />
-                {scanningPhoto ? 'Reading photo with Gemini Vision...' : 'Take / Upload Register Photo'}
+                {scanningPhoto ? 'Reading photo...' : 'Take / Upload Register Photo'}
               </button>
             </div>
 
@@ -356,13 +570,13 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
             {photoRows.length > 0 && (
               <div className="s-card p-3.5 space-y-2.5">
                 <div className="flex items-center justify-between">
-                  <span className="text-[12px] font-semibold text-[var(--emerald)]">
-                    ✓ Extracted {selectedPhotoCustomers.length} of {photoRows.length} customers
+                  <span className="text-[12.5px] font-semibold text-[var(--emerald)]">
+                    ✓ Found {selectedPhotoCustomers.length} customers
                   </span>
                   <button
                     type="button"
                     onClick={() => setPhotoRows([])}
-                    className="text-[11.5px] font-semibold text-[var(--ink-faint)]"
+                    className="text-[12px] font-semibold text-[var(--ink-faint)]"
                   >
                     Clear
                   </button>
@@ -400,342 +614,152 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
               </div>
             )}
           </div>
-        ) : (
-          <div className="space-y-4">
-            {onImportCustomers && onImportMedicines && (
+        )}
+
+        {/* ==================== STEP 2: REVIEW & MODE (SHOWN ONLY WHEN DATA READY!) ==================== */}
+        {validCount > 0 && (
+          <div className="s-card p-4 space-y-3">
+            <div className="flex items-center justify-between gap-2">
+              <div className="inline-flex items-center gap-1.5 text-[13px] font-semibold text-[var(--emerald)]">
+                <Check className="w-4 h-4" />
+                {validCount} {method === 'photo' || activeKind === 'customers' ? 'Customers' : 'Medicines'} Ready
+              </div>
+              {(method === 'photo' || activeKind === 'customers') && (
+                <span className="text-[11.5px] font-medium text-[var(--ink-soft)] tabular">
+                  {buffaloCount} Buffalo · {cowCount} Cow
+                </span>
+              )}
+            </div>
+
+            {/* Plain-English Import Mode Picker */}
+            {method === 'photo' || activeKind === 'customers' ? (
               <div className="grid grid-cols-2 gap-2">
-                {(['customers', 'medicines'] as const).map((k) => {
-                  const active = activeKind === k;
-                  return (
-                    <button
-                      key={k}
-                      type="button"
-                      onClick={() => {
-                        setActiveKind(k);
-                        setRawText('');
-                        setExcludedIndices(new Set());
-                        setSheetStatusMsg(null);
-                      }}
-                      className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
-                      style={{
-                        background: active ? 'var(--ink)' : 'var(--canvas-deep)',
-                        color: active ? '#FFFDF9' : 'var(--ink-soft)'
-                      }}
-                    >
-                      {k === 'customers' ? 'Customers List' : 'Medical Kit'}
-                    </button>
-                  );
-                })}
-              </div>
-            )}
-
-            {/* Self-Explanatory 1-2-3 Visual Sheet Setup */}
-            <div className="s-card p-4 space-y-3">
-              <div className="text-[13px] font-semibold text-[var(--ink)]">
-                How to connect your Google Sheet (3 easy steps)
-              </div>
-
-              <div className="space-y-2.5 text-[12.5px] text-[var(--ink-soft)]">
-                <div className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--ink)] text-[#FFFDF9] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    1
-                  </span>
-                  <div className="space-y-1.5 flex-1">
-                    <div>
-                      <strong className="text-[var(--ink)]">Get the ready sheet:</strong> Download our template or open a Google Sheet copy.
-                    </div>
-                    <div className="flex flex-wrap gap-1.5">
-                      {masterSheetCopyUrl && (
-                        <a
-                          href={masterSheetCopyUrl}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="h-8 px-3 rounded-[9px] text-[12px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
-                          style={{ background: 'var(--emerald)' }}
-                        >
-                          <ExternalLink className="w-3.5 h-3.5" />
-                          Make Google Sheet Copy
-                        </a>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => downloadStarterCsv(activeKind)}
-                        className="h-8 px-3 rounded-[9px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
-                        style={{
-                          background: masterSheetCopyUrl ? 'var(--canvas)' : 'var(--emerald)',
-                          color: masterSheetCopyUrl ? 'var(--ink)' : '#FFFDF9',
-                          border: masterSheetCopyUrl ? '1px solid var(--hairline)' : 'none'
-                        }}
-                      >
-                        <Download className="w-3.5 h-3.5" />
-                        Download Starter Sheet
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => csvFileInputRef.current?.click()}
-                        className="h-8 px-3 rounded-[9px] text-[12px] font-semibold inline-flex items-center gap-1.5 press"
-                        style={{ background: 'var(--canvas)', color: 'var(--ink)', border: '1px solid var(--hairline)' }}
-                      >
-                        <Upload className="w-3.5 h-3.5" />
-                        Upload CSV
-                      </button>
-                      <input
-                        ref={csvFileInputRef}
-                        type="file"
-                        accept=".csv,.tsv,.txt"
-                        className="hidden"
-                        onChange={(e) => {
-                          const f = e.target.files?.[0];
-                          if (f) handleCsvFilePick(f);
-                          e.target.value = '';
-                        }}
-                      />
-                    </div>
+                <button
+                  type="button"
+                  onClick={() => setCustomerMode('update')}
+                  className="p-2.5 rounded-[11px] text-left transition-all press"
+                  style={{
+                    background: customerMode === 'update' ? 'var(--emerald-wash)' : 'var(--canvas)',
+                    border: customerMode === 'update' ? '1.5px solid var(--emerald)' : '1px solid var(--hairline)'
+                  }}
+                >
+                  <div className="text-[12.5px] font-semibold text-[var(--ink)]">Update &amp; Add</div>
+                  <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">
+                    Keep existing ({existingCustomerCount}) + add new
                   </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--canvas-deep)] text-[var(--ink)] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    2
-                  </span>
-                  <div>
-                    <strong className="text-[var(--ink)]">Add customers &amp; share:</strong> Fill rows in Google Sheets, then tap{' '}
-                    <strong className="text-[var(--ink)]">Share → Anyone with the link (Viewer)</strong>.
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCustomerMode('replace')}
+                  className="p-2.5 rounded-[11px] text-left transition-all press"
+                  style={{
+                    background: customerMode === 'replace' ? 'var(--emerald-wash)' : 'var(--canvas)',
+                    border: customerMode === 'replace' ? '1.5px solid var(--emerald)' : '1px solid var(--hairline)'
+                  }}
+                >
+                  <div className="text-[12.5px] font-semibold text-[var(--ink)]">Replace List</div>
+                  <div className="text-[11px] text-[var(--ink-soft)] mt-0.5">
+                    Use ONLY these {validCount} customers
                   </div>
-                </div>
-
-                <div className="flex items-start gap-2.5">
-                  <span className="w-5 h-5 rounded-full bg-[var(--canvas-deep)] text-[var(--ink)] text-[11px] font-bold flex items-center justify-center shrink-0 mt-0.5">
-                    3
-                  </span>
-                  <div>
-                    <strong className="text-[var(--ink)]">Paste the link below:</strong> Your list imports automatically — or simply copy-paste rows into the box.
-                  </div>
-                </div>
+                </button>
               </div>
-            </div>
-
-            {/* Live Google Sheet Link Sync (Auto-fetches on valid paste!) */}
-            {onSaveSheetUrl && (
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="text-[11px] font-semibold uppercase tracking-[0.05em] text-[var(--ink-faint)]">
-                    Google Sheet Link (Share → Anyone with link)
-                  </label>
-                  {lastSync && (
-                    <span className="text-[11px] font-semibold text-[var(--emerald)]">Synced {lastSync}</span>
-                  )}
-                </div>
-                <div className="flex gap-2">
-                  <input
-                    value={urlInput}
-                    onChange={(e) => setUrlInput(e.target.value)}
-                    onPaste={(e) => {
-                      const pasted = e.clipboardData?.getData('text') || '';
-                      if (resolveGoogleSheetCsvUrl(pasted)) {
-                        window.setTimeout(() => void handleFetchGoogleSheet(pasted), 60);
-                      }
-                    }}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        e.preventDefault();
-                        void handleFetchGoogleSheet();
-                      }
-                    }}
-                    placeholder="https://docs.google.com/spreadsheets/d/..."
-                    className="ms-input flex-1 text-[12.5px]"
-                  />
-                  <button
-                    type="button"
-                    disabled={fetchingSheet || !urlInput.trim()}
-                    onClick={() => void handleFetchGoogleSheet()}
-                    className="h-11 px-3.5 rounded-[12px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 shrink-0 disabled:opacity-45 press"
-                    style={{ background: 'var(--ink)' }}
-                  >
-                    <RefreshCw className={`w-3.5 h-3.5 ${fetchingSheet ? 'animate-spin' : ''}`} />
-                    {fetchingSheet ? 'Syncing' : 'Fetch'}
-                  </button>
-                </div>
-                {sheetStatusMsg && (
-                  <div
-                    className="rounded-xl px-3 py-2 text-[12px] font-medium leading-snug"
-                    style={{
-                      background: sheetStatusMsg.tone === 'ok' ? 'var(--emerald-wash)' : 'var(--clay-wash)',
-                      color: sheetStatusMsg.tone === 'ok' ? 'var(--emerald)' : 'var(--clay)'
-                    }}
-                  >
-                    {sheetStatusMsg.text}
-                  </div>
-                )}
-              </div>
-            )}
-
-            {/* Format Helper */}
-            <div className="s-tint-gold p-3.5 flex items-start gap-2.5 text-[12.5px] text-[var(--ink-soft)]">
-              <Info className="w-4 h-4 text-[var(--gold-deep)] shrink-0 mt-0.5" />
-              <div className="space-y-1">
-                <div className="font-semibold text-[var(--ink)]">
-                  {activeKind === 'customers'
-                    ? 'Works in any column order — Name, Phone, Buffalo/Cow, Morning, Evening, Street'
-                    : 'Columns: Medicine · Form · Cause · Usage · Adult Dose · Calf Dose · Notes'}
-                </div>
-                <div className="text-[12px]">
-                  Auto-detects Google Sheets tabs, CSV commas, S.No columns, or space-separated lines.
-                </div>
-              </div>
-            </div>
-
-            {/* Mode + Sample Buttons */}
-            <div className="flex items-center justify-between gap-2 flex-wrap">
-              <div className="inline-flex rounded-[10px] p-1 gap-1" style={{ background: 'var(--canvas-deep)' }}>
+            ) : (
+              <div className="grid grid-cols-2 gap-2">
                 {(['update', 'add'] as const).map((m) => (
                   <button
                     key={m}
                     type="button"
-                    onClick={() => setMode(m)}
-                    className="px-3 h-8 rounded-[8px] text-[12px] font-semibold transition-all press"
+                    onClick={() => setMedMode(m)}
+                    className="h-9 rounded-[10px] text-[12px] font-semibold press"
                     style={{
-                      background: mode === m ? 'var(--porcelain)' : 'transparent',
-                      color: mode === m ? 'var(--ink)' : 'var(--ink-soft)',
-                      boxShadow: mode === m ? '0 1px 2px rgba(28,38,30,0.08)' : 'none'
+                      background: medMode === m ? 'var(--emerald-wash)' : 'var(--canvas)',
+                      border: medMode === m ? '1.5px solid var(--emerald)' : '1px solid var(--hairline)',
+                      color: 'var(--ink)'
                     }}
                   >
-                    {m === 'update' ? 'Update Existing' : 'Add All'}
+                    {m === 'update' ? 'Update Matching' : 'Add All'}
                   </button>
                 ))}
               </div>
+            )}
 
-              <div className="flex items-center gap-1.5">
-                <button
-                  type="button"
-                  onClick={handleLoadSample}
-                  className="h-9 px-2.5 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1 press"
-                  style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
-                >
-                  <Sparkles className="w-3.5 h-3.5" />
-                  Load Sample
-                </button>
-                <button
-                  type="button"
-                  onClick={handleCopyTemplate}
-                  className="h-9 px-2.5 rounded-[10px] text-[12px] font-semibold inline-flex items-center gap-1 press"
-                  style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink-soft)' }}
-                >
-                  {copied ? <Check className="w-3.5 h-3.5 text-[var(--emerald)]" /> : <Copy className="w-3.5 h-3.5" />}
-                  {copied ? 'Copied' : 'Copy'}
-                </button>
-              </div>
-            </div>
-
-            {/* Paste Box */}
-            <textarea
-              value={rawText}
-              onChange={(e) => {
-                setRawText(e.target.value);
-                setExcludedIndices(new Set());
-              }}
-              rows={5}
-              placeholder={
-                activeKind === 'customers'
-                  ? 'Paste rows from Google Sheets, Excel, or WhatsApp...\nRamesh Goud, 9848011111, Buffalo, 1.0, 0.5, Gandhi Nagar'
-                  : 'Paste medicine rows here...\nMelonex, INJ_IM, Fever & pain, IM 2-3 days, 15-20 ml, 3-5 ml'
-              }
-              className="w-full p-3.5 rounded-[14px] text-[13px] font-mono outline-none resize-none"
-              style={{
-                background: 'var(--porcelain)',
-                border: '1px solid var(--hairline)',
-                color: 'var(--ink)'
-              }}
-            />
-
-            {/* Accurate Live Preview with Row Removal */}
-            {validCount > 0 && (
-              <div className="s-card p-3.5 space-y-2.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-[12px] font-semibold text-[var(--emerald)]">
-                    ✓ Ready to import {validCount} {activeKind === 'customers' ? 'customers' : 'medicines'}
-                  </span>
-                  <span
-                    className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold"
-                    style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
-                  >
-                    {detectedMode === 'headers' ? 'Matched by Headers' : 'Smart Auto-Detect'}
-                  </span>
-                </div>
-
-                <div className="space-y-1.5 max-h-48 overflow-y-auto pr-0.5">
-                  {activeKind === 'customers'
-                    ? parsedCustomersRes.items.slice(0, 25).map((c, idx) => {
-                        if (excludedIndices.has(idx)) return null;
-                        return (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
-                            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="flex items-center gap-1.5">
-                                <span className="font-semibold text-[var(--ink)] truncate">{c.name}</span>
-                                <span
-                                  className="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
-                                  style={{
-                                    background: c.milkType === 'cow' ? 'var(--cow-wash)' : 'var(--buffalo-wash)',
-                                    color: c.milkType === 'cow' ? 'var(--gold-deep)' : 'var(--buffalo)'
-                                  }}
-                                >
-                                  {c.milkType === 'cow' ? 'Cow' : 'Buffalo'}
-                                </span>
-                              </div>
-                              <div className="text-[11.5px] text-[var(--ink-soft)] truncate">
-                                {c.phone || 'No phone'} · {c.lane}
-                              </div>
+            {/* Preview List (for Sheet Link & Paste modes) */}
+            {method !== 'photo' && (
+              <div className="space-y-1.5 max-h-52 overflow-y-auto pr-0.5">
+                {activeKind === 'customers'
+                  ? parsedCustomersRes.items.slice(0, 100).map((c, idx) => {
+                      if (excludedIndices.has(idx)) return null;
+                      return (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="flex items-center gap-1.5">
+                              <span className="text-[11px] text-[var(--ink-faint)] tabular w-5 shrink-0">
+                                {idx + 1}.
+                              </span>
+                              <span className="font-semibold text-[var(--ink)] truncate">{c.name}</span>
+                              <span
+                                className="px-1.5 py-0.5 rounded text-[10px] font-semibold shrink-0"
+                                style={{
+                                  background: c.milkType === 'cow' ? 'var(--cow-wash)' : 'var(--buffalo-wash)',
+                                  color: c.milkType === 'cow' ? 'var(--gold-deep)' : 'var(--buffalo)'
+                                }}
+                              >
+                                {c.milkType === 'cow' ? 'Cow' : 'Buffalo'}
+                              </span>
                             </div>
-                            <span className="font-semibold tabular text-[var(--emerald)] shrink-0">
-                              {c.morningRegular}M / {c.eveningRegular}E
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setExcludedIndices((prev) => new Set(prev).add(idx))}
-                              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--ink-faint)] hover:text-[var(--clay)] press shrink-0"
-                              aria-label={`Remove ${c.name}`}
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        );
-                      })
-                    : parsedMedicinesRes.items.slice(0, 25).map((m, idx) => {
-                        if (excludedIndices.has(idx)) return null;
-                        return (
-                          <div
-                            key={idx}
-                            className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
-                            style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
-                          >
-                            <div className="min-w-0 flex-1">
-                              <div className="font-semibold text-[var(--ink)] truncate">{m.name}</div>
-                              <div className="text-[11.5px] text-[var(--ink-soft)] truncate">{m.cause}</div>
+                            <div className="text-[11px] text-[var(--ink-soft)] truncate pl-6">
+                              {c.phone || 'No phone'} · {c.lane}
                             </div>
-                            <span className="font-semibold tabular text-[var(--emerald)] shrink-0 text-[12px]">
-                              {m.adultDose}
-                            </span>
-                            <button
-                              type="button"
-                              onClick={() => setExcludedIndices((prev) => new Set(prev).add(idx))}
-                              className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--ink-faint)] hover:text-[var(--clay)] press shrink-0"
-                              aria-label={`Remove ${m.name}`}
-                            >
-                              <X className="w-3.5 h-3.5" />
-                            </button>
                           </div>
-                        );
-                      })}
-                  {validCount > 25 && (
-                    <div className="text-[11.5px] text-center text-[var(--ink-faint)] pt-1">
-                      +{validCount - 25} more rows included
-                    </div>
-                  )}
-                </div>
+                          <span className="font-semibold tabular text-[var(--emerald)] shrink-0 text-[12px]">
+                            {c.morningRegular}M/{c.eveningRegular}E
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExcludedIndices((prev) => new Set(prev).add(idx))}
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--ink-faint)] hover:text-[var(--clay)] press shrink-0"
+                            aria-label={`Remove ${c.name}`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })
+                  : parsedMedicinesRes.items.slice(0, 100).map((m, idx) => {
+                      if (excludedIndices.has(idx)) return null;
+                      return (
+                        <div
+                          key={idx}
+                          className="flex items-center justify-between gap-2 text-[12.5px] px-3 py-2 rounded-[10px]"
+                          style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
+                        >
+                          <div className="min-w-0 flex-1">
+                            <div className="font-semibold text-[var(--ink)] truncate">{m.name}</div>
+                            <div className="text-[11px] text-[var(--ink-soft)] truncate">{m.cause}</div>
+                          </div>
+                          <span className="font-semibold tabular text-[var(--emerald)] shrink-0 text-[12px]">
+                            {m.adultDose}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => setExcludedIndices((prev) => new Set(prev).add(idx))}
+                            className="w-6 h-6 rounded-full flex items-center justify-center text-[var(--ink-faint)] hover:text-[var(--clay)] press shrink-0"
+                            aria-label={`Remove ${m.name}`}
+                          >
+                            <X className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      );
+                    })}
+                {validCount > 100 && (
+                  <div className="text-[11.5px] text-center text-[var(--ink-faint)] pt-1">
+                    +{validCount - 100} more rows ready to import
+                  </div>
+                )}
               </div>
             )}
           </div>

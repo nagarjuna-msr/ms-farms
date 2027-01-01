@@ -3,6 +3,7 @@ import {
   Check,
   Clock,
   FileSpreadsheet,
+  HelpCircle,
   History,
   Home,
   IndianRupee,
@@ -21,10 +22,13 @@ import { MoneyView, type MoneySubTab } from './components/MoneyView';
 import { AISheet } from './components/AISheet';
 import { SettingsAuditSheet } from './components/SettingsAuditSheet';
 import { YieldLogModal } from './components/YieldLogModal';
-import { PasteImportSheet, type ImportEntityKind } from './components/PasteImportSheet';
+import { PasteImportSheet, type ImportEntityKind, type ImportMethodTab } from './components/PasteImportSheet';
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { AuthGateView } from './components/AuthGateView';
 import { AdminPanelSheet } from './components/AdminPanelSheet';
+import { GuidedDemosSheet } from './components/GuidedDemosSheet';
+import { GuidedTourOverlay } from './components/GuidedTourOverlay';
+import type { GuidedDemo } from './data/guidedDemos';
 import { usePWAInstall } from './hooks/usePWAInstall';
 import {
   checkIsAdminEmail,
@@ -63,10 +67,46 @@ export default function App() {
     tab: 'settings'
   });
   const [yieldModalOpen, setYieldModalOpen] = useState(false);
-  const [sheetModal, setSheetModal] = useState<{ open: boolean; kind: ImportEntityKind }>({
+  const [sheetModal, setSheetModal] = useState<{
+    open: boolean;
+    kind: ImportEntityKind;
+    method?: ImportMethodTab;
+  }>({
     open: false,
-    kind: 'customers'
+    kind: 'customers',
+    method: 'link'
   });
+  const [demosSheetOpen, setDemosSheetOpen] = useState(false);
+  const [activeTour, setActiveTour] = useState<{ demo: GuidedDemo; stepIndex: number } | null>(null);
+
+  const applyTourStep = React.useCallback((demo: GuidedDemo, idx: number) => {
+    const step = demo.steps[idx];
+    if (!step) return;
+    setTab(step.tab);
+    if (step.tab === 'herd' && step.subTab) setHerdInitialSubTab(step.subTab as HerdSubTab);
+    if (step.tab === 'money' && step.subTab) setMoneyInitialSubTab(step.subTab as MoneySubTab);
+
+    // Sync modal visibility cleanly for the tour step
+    setYieldModalOpen(step.openModal === 'yield');
+    setAiSheet((prev) => ({ ...prev, open: step.openModal === 'ai', mode: 'voice' }));
+    setSettingsSheet((prev) => ({ ...prev, open: step.openModal === 'settings', tab: 'settings' }));
+    if (step.openModal === 'sheet-link' || step.openModal === 'sheet-paste' || step.openModal === 'sheet-photo') {
+      const m: ImportMethodTab =
+        step.openModal === 'sheet-photo' ? 'photo' : step.openModal === 'sheet-paste' ? 'paste' : 'link';
+      setSheetModal({ open: true, kind: 'customers', method: m });
+    } else {
+      setSheetModal((s) => ({ ...s, open: false }));
+    }
+    setActiveTour({ demo, stepIndex: idx });
+  }, []);
+
+  const exitTour = React.useCallback(() => {
+    setActiveTour(null);
+    setYieldModalOpen(false);
+    setAiSheet((prev) => ({ ...prev, open: false }));
+    setSettingsSheet((prev) => ({ ...prev, open: false }));
+    setSheetModal((s) => ({ ...s, open: false }));
+  }, []);
 
   // Track unseen Activity History count (clears to 0 as soon as user opens Activity Log!)
   const LAST_SEEN_AUDIT_KEY = 'ms_farms_last_seen_audit_v1';
@@ -290,17 +330,32 @@ export default function App() {
 
             <div className="flex items-center gap-1.5 shrink-0">
               <button
-                onClick={() => setSheetModal({ open: true, kind: 'customers' })}
+                data-tour="header-sheet"
+                onClick={() => setSheetModal({ open: true, kind: 'customers', method: 'link' })}
                 className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1.5 press"
                 style={{
                   background: 'var(--porcelain)',
                   border: '1px solid var(--hairline)',
                   color: 'var(--emerald)'
                 }}
-                title="Quick Import & Sheet Sync"
+                title="Import Customers & Sheet Sync"
               >
                 <FileSpreadsheet className="w-3.5 h-3.5" />
                 <span>Sheet</span>
+              </button>
+
+              <button
+                onClick={() => setDemosSheetOpen(true)}
+                className="w-9 h-9 rounded-full flex items-center justify-center press"
+                style={{
+                  background: 'var(--porcelain)',
+                  border: '1px solid var(--hairline)',
+                  color: 'var(--ink-soft)'
+                }}
+                title="Interactive Guides (10 Demos)"
+                aria-label="Interactive Guides"
+              >
+                <HelpCircle className="w-4 h-4" />
               </button>
 
               <button
@@ -412,7 +467,8 @@ export default function App() {
               }}
               onOpenAI={(mode) => setAiSheet({ open: true, mode })}
               onOpenYieldLog={() => setYieldModalOpen(true)}
-              onOpenSheetSync={() => setSheetModal({ open: true, kind: 'customers' })}
+              onOpenSheetSync={(method) => setSheetModal({ open: true, kind: 'customers', method: method || 'link' })}
+              onOpenDemos={() => setDemosSheetOpen(true)}
               onRestoreCustomer={(cid) => store.restoreDeliveryRegular(cid)}
               onCloseSession={() => store.closeAndAdvanceSession()}
             />
@@ -515,7 +571,7 @@ export default function App() {
             <Home className="w-5 h-5" strokeWidth={1.7} />
           </NavBtn>
 
-          <NavBtn active={tab === 'deliveries'} label="Deliveries" onClick={() => setTab('deliveries')}>
+          <NavBtn active={tab === 'deliveries'} label="Deliveries" tourId="nav-deliveries" onClick={() => setTab('deliveries')}>
             <Milk className="w-5 h-5" strokeWidth={1.7} />
           </NavBtn>
 
@@ -529,6 +585,7 @@ export default function App() {
               style={{ borderColor: 'rgba(229,163,43,0.42)' }}
             />
             <button
+              data-tour="nav-ai-orb"
               onClick={() => setAiSheet({ open: true, mode: 'voice' })}
               className="absolute -top-6 w-[62px] h-[62px] rounded-full flex items-center justify-center text-[#FFFDF9] orb-breathe transition-transform active:scale-90"
               style={{
@@ -617,9 +674,28 @@ export default function App() {
           onDisconnectCloud={store.disconnectGoogleCloud}
           onOpenSheetSync={() => {
             setSettingsSheet((s) => ({ ...s, open: false }));
-            setSheetModal({ open: true, kind: 'customers' });
+            setSheetModal({ open: true, kind: 'customers', method: 'link' });
+          }}
+          onOpenDemos={() => {
+            setSettingsSheet((s) => ({ ...s, open: false }));
+            setDemosSheetOpen(true);
           }}
           onShowToast={(msg) => store.showToast(msg)}
+        />
+
+        <GuidedDemosSheet
+          open={demosSheetOpen}
+          onClose={() => setDemosSheetOpen(false)}
+          onStartDemo={(demo) => applyTourStep(demo, 0)}
+        />
+
+        <GuidedTourOverlay
+          demo={activeTour?.demo || null}
+          stepIndex={activeTour?.stepIndex || 0}
+          onStepChange={(idx) => {
+            if (activeTour) applyTourStep(activeTour.demo, idx);
+          }}
+          onExit={exitTour}
         />
 
         <AdminPanelSheet
@@ -644,13 +720,18 @@ export default function App() {
         <PasteImportSheet
           open={sheetModal.open}
           kind={sheetModal.kind}
+          initialMethod={sheetModal.method || 'link'}
+          existingCustomerCount={store.data.customers.length}
           sheetUrl={store.data.settings.googleSheetUrl || accessRequest?.assignedSheetUrl || ''}
           lastSync={store.data.settings.googleSheetLastSync || ''}
           masterSheetCopyUrl={saasConfig.masterSheetCopyUrl}
           geminiApiKey={store.data.settings.geminiApiKey}
           onSaveSheetUrl={(url) => store.updateSettings({ googleSheetUrl: url })}
           onClose={() => setSheetModal((s) => ({ ...s, open: false }))}
-          onImportCustomers={store.upsertCustomersBatch}
+          onImportCustomers={(items, mode) => {
+            store.upsertCustomersBatch(items, mode);
+            setTab('deliveries');
+          }}
           onImportMedicines={store.upsertMedicinesBatch}
         />
       </div>
@@ -661,10 +742,12 @@ export default function App() {
 const NavBtn: React.FC<{
   active: boolean;
   label: string;
+  tourId?: string;
   onClick: () => void;
   children: React.ReactNode;
-}> = ({ active, label, onClick, children }) => (
+}> = ({ active, label, tourId, onClick, children }) => (
   <button
+    data-tour={tourId}
     onClick={onClick}
     className="flex flex-col items-center justify-center gap-0.5 py-1 transition-transform active:scale-90"
     style={{ color: active ? 'var(--ink)' : 'var(--ink-faint)' }}

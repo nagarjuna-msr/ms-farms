@@ -28,7 +28,8 @@ interface TodayViewProps {
   onNavigateTab: (tab: 'deliveries' | 'herd' | 'money', subTab?: string) => void;
   onOpenAI: (mode: 'voice' | 'text' | 'camera') => void;
   onOpenYieldLog: () => void;
-  onOpenSheetSync: () => void;
+  onOpenSheetSync: (method?: 'link' | 'paste' | 'photo') => void;
+  onOpenDemos?: () => void;
   onRestoreCustomer: (customerId: string) => void;
   onCloseSession: () => void;
 }
@@ -42,6 +43,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   onOpenAI,
   onOpenYieldLog,
   onOpenSheetSync,
+  onOpenDemos,
   onRestoreCustomer,
   onCloseSession
 }) => {
@@ -117,7 +119,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
           <div className="grid grid-cols-2 gap-2.5">
             <button
               type="button"
-              onClick={onOpenSheetSync}
+              onClick={() => onOpenSheetSync('link')}
               className="h-11 px-3 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
               style={{ background: 'var(--emerald)' }}
             >
@@ -126,7 +128,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={onOpenSheetSync}
+              onClick={() => onOpenSheetSync('photo')}
               className="h-11 px-3 rounded-[12px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
               style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
             >
@@ -134,13 +136,24 @@ export const TodayView: React.FC<TodayViewProps> = ({
               Notebook Photo
             </button>
           </div>
-          <button
-            type="button"
-            onClick={() => onNavigateTab('deliveries')}
-            className="text-[12.5px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] press"
-          >
-            Or add customers one by one →
-          </button>
+          <div className="flex items-center justify-between gap-2 pt-0.5">
+            <button
+              type="button"
+              onClick={() => onNavigateTab('deliveries')}
+              className="text-[12.5px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] press"
+            >
+              Or add manually →
+            </button>
+            {onOpenDemos && (
+              <button
+                type="button"
+                onClick={onOpenDemos}
+                className="text-[12.5px] font-semibold text-[var(--emerald)] press"
+              >
+                Watch 20s Guide →
+              </button>
+            )}
+          </div>
         </section>
       )}
 
@@ -165,6 +178,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
           </div>
 
           <button
+            data-tour="today-log-yield"
             onClick={onOpenYieldLog}
             className="h-9 px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 press"
             style={{
@@ -425,7 +439,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
       </button>
 
       {/* Close & Save Session Section */}
-      <section className="pt-1 space-y-2.5">
+      <section data-tour="today-close-session" className="pt-1 space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
             Finish {sessTitle}

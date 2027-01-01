@@ -447,16 +447,18 @@ export const HerdView: React.FC<HerdViewProps> = ({
   return (
     <div className="space-y-3.5 anim-in">
       {/* Sleek Sliding Underline Tabs */}
-      <UnderlineTabs
-        items={[
-          { id: 'cattle', label: 'Cattle', count: summary.totalCattle },
-          { id: 'medicines', label: 'Meds', count: data.medicines.length },
-          { id: 'deworm', label: 'Deworm' },
-          { id: 'calving', label: 'Calving' }
-        ]}
-        activeId={subTab}
-        onChange={setSubTab}
-      />
+      <div data-tour="herd-tabs">
+        <UnderlineTabs
+          items={[
+            { id: 'cattle', label: 'Cattle', count: summary.totalCattle },
+            { id: 'medicines', label: 'Meds', count: data.medicines.length },
+            { id: 'deworm', label: 'Deworm' },
+            { id: 'calving', label: 'Calving' }
+          ]}
+          activeId={subTab}
+          onChange={setSubTab}
+        />
+      </div>
 
       {/* ================================================================= */}
       {/* SUB-TAB 1: CATTLE (COMPACT CONTROLS + FLAT 1-TAP CARDS)           */}
@@ -469,6 +471,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
           {/* Clean 2-Button Action Row */}
           <div className="grid grid-cols-2 gap-2.5">
             <button
+              data-tour="herd-batch-btn"
               onClick={openBatchLog}
               className="h-10 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
               style={{ background: 'var(--emerald)' }}
@@ -493,7 +496,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
                 No cattle match this filter.
               </div>
             ) : (
-              filteredCattle.map(({ animal: a, vac }) => {
+              filteredCattle.map(({ animal: a, vac }, cardIdx) => {
                 const calf = isCalfOn(a);
                 const sortedSch = [...(a.schedules || [])].sort((x, y) =>
                   x.nextDueDate.localeCompare(y.nextDueDate)
@@ -519,6 +522,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
                 return (
                   <div
                     key={a.id}
+                    data-tour={cardIdx === 0 ? 'herd-first-card' : undefined}
                     className="s-card p-4 space-y-3"
                     style={{
                       borderLeft: vac.status !== 'clear' ? `3.5px solid ${statusColor}` : undefined,
@@ -698,7 +702,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
       {subTab === 'deworm' && (
         <div className="space-y-3.5">
           {/* L2 Espresso Dose Calculator Hero */}
-          <div className="s-hero p-5 space-y-4">
+          <div data-tour="herd-dose-calc" className="s-hero p-5 space-y-4">
             <div className="flex items-center justify-between gap-3">
               <div className="flex items-center gap-2.5">
                 <span

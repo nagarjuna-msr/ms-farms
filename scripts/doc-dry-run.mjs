@@ -76,7 +76,10 @@ console.log('\n[2/4] Checking documented symbols against src/ & firestore.rules.
 const symbolChecks = [
   { file: 'src/types.ts', symbols: ['FarmData', 'Customer', 'Animal', 'AnimalSchedule', 'Medicine', 'IncomeEntry', 'SavedSessionSheet', 'BillSentStatus', 'RouterLane', 'PROTOCOL_DEFAULTS'] },
   { file: 'src/utils/farmMath.ts', symbols: ['addMonthsISO', 'monthsBetweenISO', 'isCalfOn', 'getScheduleIntervalMonths', 'syncAnimalEarliestVaccine', 'getSessionMilkYield', 'getBalanceSummary', 'buildWhatsAppBillText', 'downloadCsvFile'] },
-  { file: 'src/utils/sheetParser.ts', symbols: ['parseCustomersTable', 'parseMedicinesTable', 'resolveGoogleSheetCsvUrl', 'detectDelimiter', 'splitRow'] },
+  { file: 'src/utils/sheetParser.ts', symbols: ['parseCustomersTable', 'parseMedicinesTable', 'mergeCustomersBatch', 'normalizeIndianPhone', 'resolveGoogleSheetCsvUrl', 'detectDelimiter', 'splitRow'] },
+  { file: 'src/data/guidedDemos.ts', symbols: ['GUIDED_DEMOS'] },
+  { file: 'src/components/GuidedDemosSheet.tsx', symbols: ['GuidedDemosSheet', 'Interactive Guides'] },
+  { file: 'src/components/GuidedTourOverlay.tsx', symbols: ['GuidedTourOverlay', 'createPortal'] },
   { file: 'src/data/seed.ts', symbols: ['CURRENT_SCHEMA_VERSION', 'buildSeedMedicines', 'migrateFarmData', 'createSeedFarmData', 'createCleanEmptyFarmData'] },
   { file: 'src/store/useFarmStore.ts', symbols: ['useFarmStore', 'setMilkYield', 'closeAndAdvanceSession', 'deleteCustomer', 'clearSelectiveData', 'rescheduleAnimalProtocol', 'logBatchSchedule', 'addExtraIncome', 'markBillSent', 'upsertCustomersBatch', 'upsertMedicinesBatch'] },
   { file: 'src/services/aiService.ts', symbols: ['run4LaneDecisionRouter', 'callGeminiPureInsight', 'callGeminiMultimodal', 'extractCustomersFromPhoto', 'findMedicineByQuery', 'formatMedicineCardReply', 'isMedicineLookupIntent', 'teluguToRoughLatin', 'buildLiveFarmSnapshotText', 'parseCommandLocally'] },
@@ -130,11 +133,11 @@ check('CSS regression guard: src/index.css never uses transform: translateY(0) i
   assert(!/transform\s*:\s*translateY\(0\)/.test(css), 'Found transform: translateY(0) in src/index.css which traps fixed modals!');
 });
 
-check('Portal guard: all fixed inset-0 overlays live only in ModalSheet.tsx & AISheet.tsx', () => {
+check('Portal guard: all fixed inset-0 overlays live only in ModalSheet.tsx, AISheet.tsx & GuidedTourOverlay.tsx', () => {
   const compDir = path.join(ROOT, 'src/components');
   for (const f of fs.readdirSync(compDir)) {
     if (!f.endsWith('.tsx')) continue;
-    if (f === 'ModalSheet.tsx' || f === 'AISheet.tsx') continue;
+    if (f === 'ModalSheet.tsx' || f === 'AISheet.tsx' || f === 'GuidedTourOverlay.tsx') continue;
     const txt = fs.readFileSync(path.join(compDir, f), 'utf8');
     assert(!txt.includes('fixed inset-0'), `Non-portal fixed inset-0 modal found in src/components/${f}`);
   }
@@ -301,6 +304,40 @@ check('Google Sheets URL resolver handles standard share links AND /d/e/2PACX pu
   assert.equal(std, 'https://docs.google.com/spreadsheets/d/1BxiMVs0XRA5nFMdKvBdBZjgmUUqptlbs74OgvE2upms/gviz/tq?tqx=out:csv&gid=12345');
   const pub = mod.resolveGoogleSheetCsvUrl('https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedKey12345/pubhtml?gid=0&single=true');
   assert.equal(pub, 'https://docs.google.com/spreadsheets/d/e/2PACX-1vTestPublishedKey12345/pub?output=csv&gid=0&single=true');
+});
+
+check('47-customer Sheet Import NEVER collapses to 1 even with +91, +, 0, dummy phones, or shared family phones', () => {
+  const rows = ['MS FARMS MASTER SHEET', 'Name,Phone,MilkType,Morning,Evening,Lane'];
+  for (let i = 1; i <= 47; i++) {
+    const phone = i <= 15 ? '+91' : i <= 25 ? '+' : i <= 35 ? '0000000000' : i <= 42 ? '9848011111' : `98480${String(10000 + i)}`;
+    rows.push(`Customer ${i},${phone},${i % 4 === 0 ? 'Cow' : 'Buffalo'},1.0,0.5,Street ${i}`);
+  }
+  const parsed = mod.parseCustomersTable(rows.join('\n'));
+  assert.equal(parsed.detectedMode, 'headers', 'Should skip decorative title row and detect headers on row 2');
+  assert.equal(parsed.items.length, 47, 'All 47 customers must be parsed');
+
+  // Test update mode into empty list (the exact bug scenario!)
+  const mergedEmpty = mod.mergeCustomersBatch([], parsed.items, 'update', 1700000000000);
+  assert.equal(mergedEmpty.nextCustomers.length, 47, 'CRITICAL: All 47 customers MUST remain distinct (never collapse to 1!)');
+  assert.equal(mergedEmpty.added, 47);
+  assert.equal(mergedEmpty.nextCustomers[0].name, 'Customer 1', 'Sheet top-to-bottom order preserved');
+  assert.equal(mergedEmpty.nextCustomers[46].name, 'Customer 47');
+
+  // Test replace mode against existing 75 demo customers
+  const seed = mod.createSeedFarmData();
+  const replaced = mod.mergeCustomersBatch(seed.customers, parsed.items, 'replace', 1700000000001);
+  assert.equal(replaced.nextCustomers.length, 47, 'Replace mode leaves exactly 47 imported customers');
+  assert.equal(replaced.added, 47);
+});
+
+check('normalizeIndianPhone rejects "+", "+91", "0", dummy phones & strips 91 prefix cleanly', () => {
+  assert.equal(mod.normalizeIndianPhone('+'), '');
+  assert.equal(mod.normalizeIndianPhone('+91'), '');
+  assert.equal(mod.normalizeIndianPhone('0'), '');
+  assert.equal(mod.normalizeIndianPhone('0000000000'), '');
+  assert.equal(mod.normalizeIndianPhone('9999999999'), '');
+  assert.equal(mod.normalizeIndianPhone('+91 98480 12345'), '9848012345');
+  assert.equal(mod.normalizeIndianPhone('09515135665'), '9515135665');
 });
 
 console.log(`\n=== DRY-RUN SUMMARY: ${passed} PASSED, ${failed} FAILED ===\n`);

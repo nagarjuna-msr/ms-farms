@@ -179,7 +179,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
     <div className="space-y-3 anim-in">
       {/* Search + Quick Actions */}
       <div className="flex items-center gap-2">
-        <div className="relative flex-1">
+        <div data-tour="deliveries-search" className="relative flex-1">
           <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ink-faint)]" />
           <input
             type="text"
@@ -191,6 +191,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
           />
         </div>
         <button
+          data-tour="deliveries-add-btn"
           onClick={() => setAddOpen(true)}
           className="h-10 px-3.5 rounded-full text-[13px] font-semibold inline-flex items-center gap-1.5 shrink-0 press"
           style={{ background: 'var(--ink)', color: 'var(--porcelain)' }}
@@ -242,7 +243,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
             </div>
           </div>
         ) : (
-          filtered.map((c) => {
+          filtered.map((c, rowIdx) => {
             const eff = getEffectiveDelivery(data, activeDate, activeSession, c);
             const delta = +(eff.qty - eff.regular).toFixed(1);
             const isBuff = c.milkType === 'buffalo';
@@ -250,6 +251,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
             return (
               <div
                 key={c.id}
+                data-tour={rowIdx === 0 ? 'deliveries-first-card' : undefined}
                 className={`s-card px-3.5 py-3 flex items-center justify-between gap-3 transition-colors ${
                   eff.off || !c.active ? 'is-off' : ''
                 }`}
@@ -300,7 +302,10 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
 
                 {/* Right: 34px Tactile Stepper + Off Pill */}
                 {c.active ? (
-                  <div className="flex items-center gap-1.5 shrink-0">
+                  <div
+                    data-tour={rowIdx === 0 ? 'deliveries-first-controls' : undefined}
+                    className="flex items-center gap-1.5 shrink-0"
+                  >
                     <div
                       className="flex items-center rounded-[12px] p-1 gap-0.5"
                       style={{ background: 'var(--canvas)', border: '1px solid var(--hairline)' }}
