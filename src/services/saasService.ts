@@ -320,9 +320,9 @@ export async function ensureInitialAccessRequest(
   }
 
   const nowIso = new Date().toISOString();
-  const safeTrialDays = Math.max(1, Math.min(30, cfg.trialDays || 7));
-  const initialStatus: AccessStatus = cfg.requirePreApproval ? 'pending' : 'trial';
-  const expiresAtMs = cfg.requirePreApproval ? Date.now() : Date.now() + safeTrialDays * DAY_MS;
+  const safeTrialDays = Math.max(0, Math.min(365, cfg.trialDays ?? 7));
+  const initialStatus: AccessStatus = cfg.requirePreApproval || safeTrialDays === 0 ? 'pending' : 'trial';
+  const expiresAtMs = initialStatus === 'pending' ? Date.now() : Date.now() + safeTrialDays * DAY_MS;
 
   const payload = {
     uid: user.uid,

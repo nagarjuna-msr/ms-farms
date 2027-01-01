@@ -39,7 +39,7 @@ export function formatExpenseCategory(cat: string): string {
 }
 
 export function downloadCsvFile(filename: string, content: string): void {
-  const blob = new Blob([content], { type: 'text/csv;charset=utf-8;' });
+  const blob = new Blob([`\uFEFF${content}`], { type: 'text/csv;charset=utf-8;' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -568,6 +568,7 @@ export function buildWhatsAppBillText(
     `Monthly Total : ${bill.totalAmount}`,
     bill.paidAmount > 0 && bill.balanceDue > 0 ? `Paid : ${bill.paidAmount}` : null,
     bill.paidAmount > 0 && bill.balanceDue > 0 ? `Balance Due : ${bill.balanceDue}` : null,
+    bill.paidAmount > 0 && bill.balanceDue === 0 ? `Status : PAID ✓` : null,
     paymentLine ? `UPI / PhonePe : ${paymentLine}` : null,
     ``,
     `THANK YOU ! - ${farmName.toUpperCase()}`

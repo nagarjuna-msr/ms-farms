@@ -191,11 +191,16 @@ export interface AuditEntry {
     deliveryOverrides?: Record<string, DeliveryOverride | undefined>;
     dailyYields?: Record<string, DailyShedYield | undefined>;
     expensesAddedIds?: string[];
+    expensesRemoved?: Expense[];
     incomesAddedIds?: string[];
+    incomesRemoved?: IncomeEntry[];
     savedSheetsAddedIds?: string[];
+    savedSheetsRemoved?: SavedSessionSheet[];
+    customersRemoved?: Customer[];
     animalPrev?: Animal[];
     paymentsAddedIds?: string[];
-    closedSessions?: Record<string, { morning: boolean; evening: boolean }>;
+    paymentsRemoved?: Payment[];
+    closedSessions?: Record<string, Partial<{ morning: boolean; evening: boolean }>>;
   };
 }
 

@@ -83,6 +83,10 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
     [data.customers]
   );
 
+  React.useEffect(() => {
+    if (filter === 'paused' && pausedCount === 0) setFilter('all');
+  }, [filter, pausedCount]);
+
   const filterChips = useMemo<ChipItem<'all' | 'buffalo' | 'cow' | 'off' | 'paused'>[]>(() => {
     const items: ChipItem<'all' | 'buffalo' | 'cow' | 'off' | 'paused'>[] = [
       { id: 'all', label: 'All', count: stats.totalAssignedHomes },
@@ -351,7 +355,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                 ) : (
                   <button
                     type="button"
-                    onClick={() => openEditDrawer(c)}
+                    onClick={() => onUpdateCustomer(c.id, { active: true })}
                     className="h-9 px-3.5 rounded-full text-[13px] font-semibold shrink-0 press"
                     style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
                   >
@@ -546,7 +550,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                   <input
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editMorningReg}
                     onChange={(e) => setEditMorningReg(e.target.value)}
@@ -558,7 +562,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
                   <input
                     type="number"
                     inputMode="decimal"
-                    step="0.5"
+                    step="any"
                     min="0"
                     value={editEveningReg}
                     onChange={(e) => setEditEveningReg(e.target.value)}
@@ -747,7 +751,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
               <input
                 type="number"
                 inputMode="decimal"
-                step="0.5"
+                step="any"
                 min="0"
                 value={morningReg}
                 onChange={(e) => setMorningReg(e.target.value)}
@@ -759,7 +763,7 @@ export const DeliveriesView: React.FC<DeliveriesViewProps> = ({
               <input
                 type="number"
                 inputMode="decimal"
-                step="0.5"
+                step="any"
                 min="0"
                 value={eveningReg}
                 onChange={(e) => setEveningReg(e.target.value)}

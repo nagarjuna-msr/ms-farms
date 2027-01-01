@@ -1,6 +1,8 @@
 import React, { useEffect, useState } from 'react';
 import {
+  Calendar,
   Check,
+  ChevronDown,
   Clock,
   FileSpreadsheet,
   HelpCircle,
@@ -10,6 +12,7 @@ import {
   Mic,
   Milk,
   Moon,
+  RotateCcw,
   Settings,
   Sun
 } from 'lucide-react';
@@ -26,6 +29,7 @@ import { PasteImportSheet, type ImportEntityKind, type ImportMethodTab } from '.
 import { InstallAppBanner } from './components/InstallAppBanner';
 import { AuthGateView } from './components/AuthGateView';
 import { AdminPanelSheet } from './components/AdminPanelSheet';
+import { ModalSheet } from './components/ModalSheet';
 import {
   VoiceGuideCatalogSheet,
   VoiceGuidePlayer,
@@ -43,6 +47,7 @@ import {
   subscribeMyAccess,
   subscribeSaasConfig
 } from './services/saasService';
+import { addDaysISO, todayISO } from './data/seed';
 import { formatDateShort } from './utils/farmMath';
 
 export default function App() {
@@ -54,6 +59,7 @@ export default function App() {
 
   // SaaS Multi-Tenant Auth, Trial, Approval & Admin State
   const [saasConfig, setSaasConfig] = useState<SaasConfig>(loadLocalSaasConfig);
+  const [saasConfigReady, setSaasConfigReady] = useState(!store.firebaseReady);
   const [isAdmin, setIsAdmin] = useState(false);
   const [accessRequest, setAccessRequest] = useState<AccessRequest | null>(null);
   const [accessLoading, setAccessLoading] = useState(false);
@@ -61,6 +67,9 @@ export default function App() {
   const [signingIn, setSigningIn] = useState(false);
   const [adminOpen, setAdminOpen] = useState(false);
   const [previewGate, setPreviewGate] = useState<'welcome' | 'gated' | null>(null);
+  const [manualUpgradeOpen, setManualUpgradeOpen] = useState(false);
+  const [datePickerOpen, setDatePickerOpen] = useState(false);
+  const [headerFarmDraft, setHeaderFarmDraft] = useState('');
 
   const [aiSheet, setAiSheet] = useState<{ open: boolean; mode: 'voice' | 'text' | 'camera' }>({
     open: false,
@@ -148,7 +157,10 @@ export default function App() {
   }, [store.data.audit]);
 
   useEffect(() => {
-    const unsub = subscribeSaasConfig(setSaasConfig);
+    const unsub = subscribeSaasConfig((cfg) => {
+      setSaasConfig(cfg);
+      setSaasConfigReady(true);
+    });
     return unsub;
   }, [store.firebaseReady]);
 
@@ -159,6 +171,7 @@ export default function App() {
       setAccessLoading(false);
       return;
     }
+    if (!saasConfigReady) return;
 
     let cancelled = false;
     setAccessLoading(true);
@@ -189,11 +202,22 @@ export default function App() {
       cancelled = true;
       unsub();
     };
-  }, [store.firebaseReady, store.cloudUser?.uid]);
+  }, [store.firebaseReady, store.cloudUser?.uid, saasConfigReady]);
 
   const accessEval = evaluateAccess(accessRequest, isAdmin);
   const isMorning = store.activeSession === 'morning';
-  const farmName = store.data.settings.farmName || 'MS Farms';
+  const farmName = (store.data.settings.farmName || 'MS Farms').trim() || 'MS Farms';
+  const farmInitials = React.useMemo(() => {
+    const parts = farmName.split(/\s+/).filter(Boolean);
+    if (parts.length >= 2) return (parts[0][0] + parts[1][0]).toUpperCase();
+    return farmName.slice(0, 2).toUpperCase() || 'MS';
+  }, [farmName]);
+  const isViewingPastOrFuture = store.activeDate !== todayISO();
+
+  const openDateProfilePicker = () => {
+    setHeaderFarmDraft(farmName);
+    setDatePickerOpen(true);
+  };
 
   const handleGoogleSignIn = async () => {
     setSigningIn(true);
@@ -201,6 +225,7 @@ export default function App() {
       await store.connectGoogleCloud();
       setDemoMode(false);
       setPreviewGate(null);
+      setManualUpgradeOpen(false);
     } finally {
       setSigningIn(false);
     }
@@ -210,20 +235,25 @@ export default function App() {
   const shouldShowWelcome = previewGate === 'welcome' || (store.firebaseReady && !store.cloudUser && !demoMode);
   const shouldShowGated =
     previewGate === 'gated' ||
+    manualUpgradeOpen ||
     (store.firebaseReady && Boolean(store.cloudUser) && !accessLoading && !accessEval.active);
 
   if (shouldShowWelcome || shouldShowGated) {
+    const isPreviewOnly = previewGate !== null;
     return (
       <div className="relative">
-        {previewGate && (
+        {(isPreviewOnly || manualUpgradeOpen) && (
           <div className="fixed top-3 right-3 z-50">
             <button
               type="button"
-              onClick={() => setPreviewGate(null)}
+              onClick={() => {
+                setPreviewGate(null);
+                setManualUpgradeOpen(false);
+              }}
               className="h-9 px-3.5 rounded-full text-[12px] font-semibold text-[#FFFDF9] press"
               style={{ background: 'var(--ink)', boxShadow: '0 6px 16px rgba(23,34,26,0.28)' }}
             >
-              ← Exit Preview
+              {isPreviewOnly ? '← Exit Preview' : '← Back to App'}
             </button>
           </div>
         )}
@@ -250,7 +280,9 @@ export default function App() {
           evaluation={
             previewGate === 'gated'
               ? { active: false, reason: 'expired', daysLeft: 0 }
-              : accessEval
+              : manualUpgradeOpen
+                ? { active: false, reason: 'expired', daysLeft: accessEval.daysLeft }
+                : accessEval
           }
           userEmail={store.cloudUser?.email || 'farmer@gmail.com'}
           userName={store.cloudUser?.displayName || farmName}
@@ -258,6 +290,7 @@ export default function App() {
           onSignInGoogle={handleGoogleSignIn}
           onEnterDemo={() => {
             setPreviewGate(null);
+            setManualUpgradeOpen(false);
             setDemoMode(true);
           }}
           onSubmitPaymentProof={async (input) => {
@@ -269,6 +302,7 @@ export default function App() {
           }}
           onSignOut={async () => {
             setPreviewGate(null);
+            setManualUpgradeOpen(false);
             await store.disconnectGoogleCloud();
           }}
           onShowToast={(msg) => store.showToast(msg)}
@@ -309,7 +343,7 @@ export default function App() {
                 }}
                 title={isAdmin ? 'Open Founder Console' : farmName}
               >
-                MS
+                {farmInitials}
                 {isAdmin && (
                   <span
                     className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full border-2 border-[#F7F2E8]"
@@ -318,13 +352,19 @@ export default function App() {
                 )}
               </button>
               <div className="leading-tight min-w-0">
-                <div className="font-serif-display text-[18px] font-bold tracking-tight text-[var(--ink)] truncate">
-                  {farmName}
-                </div>
                 <button
-                  onClick={() => store.setActiveSession(isMorning ? 'evening' : 'morning')}
+                  type="button"
+                  onClick={openDateProfilePicker}
+                  className="font-serif-display text-[18px] font-bold tracking-tight text-[var(--ink)] truncate block text-left hover:opacity-80 press"
+                  title="Tap to change Farm Name or Date"
+                >
+                  {farmName}
+                </button>
+                <button
+                  type="button"
+                  onClick={openDateProfilePicker}
                   className="inline-flex items-center gap-1 text-[12px] font-semibold text-[var(--ink-soft)] hover:text-[var(--ink)] press"
-                  title="Tap to switch Morning / Evening"
+                  title="Tap to change Date or Morning / Evening"
                 >
                   {isMorning ? (
                     <Sun className="w-3.5 h-3.5 text-[#D98E12]" />
@@ -334,6 +374,7 @@ export default function App() {
                   <span className="truncate">
                     {formatDateShort(store.activeDate)} · {isMorning ? 'Morning' : 'Evening'}
                   </span>
+                  <ChevronDown className="w-3 h-3 opacity-60 shrink-0" />
                 </button>
               </div>
             </div>
@@ -443,6 +484,27 @@ export default function App() {
           </div>
         )}
 
+        {/* Active Non-Today Date Banner so owner always knows which date is selected */}
+        {isViewingPastOrFuture && (
+          <div className="px-4 pt-2.5">
+            <div className="s-tint-gold px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]">
+              <span className="inline-flex items-center gap-1.5 font-semibold text-[var(--gold-deep)] truncate">
+                <Calendar className="w-3.5 h-3.5 shrink-0" />
+                Viewing {formatDateShort(store.activeDate)} · {isMorning ? 'Morning' : 'Evening'}
+              </span>
+              <button
+                type="button"
+                onClick={() => store.setActiveDate(todayISO())}
+                className="px-2.5 py-1 rounded-lg font-semibold text-[#FFFDF9] inline-flex items-center gap-1 shrink-0 press"
+                style={{ background: 'var(--ink)' }}
+              >
+                <RotateCcw className="w-3 h-3" />
+                Today
+              </button>
+            </div>
+          </div>
+        )}
+
         {store.firebaseReady && store.cloudUser && accessEval.reason === 'trial' && (
           <div className="px-4 pt-2.5">
             <div className="s-tint-gold px-3.5 py-2 flex items-center justify-between gap-2 text-[12px]">
@@ -452,7 +514,7 @@ export default function App() {
               </span>
               <button
                 type="button"
-                onClick={() => setPreviewGate('gated')}
+                onClick={() => setManualUpgradeOpen(true)}
                 className="px-2.5 py-1 rounded-lg font-semibold text-[#FFFDF9] press"
                 style={{ background: 'var(--emerald)' }}
               >
@@ -529,6 +591,10 @@ export default function App() {
               onRecordPayment={store.recordPayment}
               onClearMonthPayments={store.clearMonthPayments}
               onMarkBillSent={store.markBillSent}
+              onDeleteSavedSheet={(sheetId, jumpToEdit) => {
+                store.deleteSavedSheet(sheetId, Boolean(jumpToEdit));
+                if (jumpToEdit) setTab('today');
+              }}
               onShowToast={(msg) => store.showToast(msg)}
             />
           )}
@@ -710,13 +776,143 @@ export default function App() {
           guide={activeTour?.guide || null}
           stepIndex={activeTour?.stepIndex || 0}
           mode={guideMode}
-          modalOpen={sheetModal.open || aiSheet.open || yieldModalOpen || settingsSheet.open}
+          modalOpen={sheetModal.open || aiSheet.open || yieldModalOpen || settingsSheet.open || datePickerOpen}
           onModeChange={setGuideMode}
           onStepChange={(idx) => {
             if (activeTour) applyTourStep(activeTour.guide, idx);
           }}
           onClose={exitTour}
         />
+
+        {/* Quick Header Calendar, Session & Farm Name Modal */}
+        <ModalSheet
+          open={datePickerOpen}
+          onClose={() => setDatePickerOpen(false)}
+          title="Farm Name, Date & Session"
+          subtitle="Pick any calendar date, switch Morning/Evening, or rename your farm"
+          footer={
+            <button
+              type="button"
+              onClick={() => {
+                const clean = headerFarmDraft.trim() || 'MS Farms';
+                if (clean !== farmName) {
+                  store.updateSettings({ farmName: clean });
+                  store.showToast(`Farm name updated to ${clean} ✓`);
+                }
+                setDatePickerOpen(false);
+              }}
+              className="w-full h-11 rounded-[12px] text-[14.5px] font-semibold text-[#FFFDF9] press"
+              style={{ background: 'var(--emerald)' }}
+            >
+              Done
+            </button>
+          }
+        >
+          <div className="space-y-4">
+            {/* Farm Profile Name */}
+            <div className="s-card p-3.5 space-y-1.5">
+              <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block">
+                Your Dairy / Farm Name
+              </label>
+              <input
+                type="text"
+                maxLength={80}
+                value={headerFarmDraft}
+                placeholder="MS Farms"
+                onChange={(e) => setHeaderFarmDraft(e.target.value)}
+                className="ms-input text-[15px] font-semibold"
+              />
+              <div className="text-[11.5px] text-[var(--ink-soft)]">
+                Shown in the app header, WhatsApp bills &amp; exported sheets.
+              </div>
+            </div>
+
+            {/* Calendar Date Picker + Quick Jumps */}
+            <div className="s-card p-3.5 space-y-2.5">
+              <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block">
+                Ledger Calendar Date
+              </label>
+              <input
+                type="date"
+                value={store.activeDate}
+                onChange={(e) => {
+                  if (e.target.value) store.setActiveDate(e.target.value);
+                }}
+                className="ms-input text-[15px] font-semibold tabular"
+              />
+              <div className="grid grid-cols-3 gap-2">
+                <button
+                  type="button"
+                  onClick={() => store.setActiveDate(addDaysISO(todayISO(), -1))}
+                  className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                  style={{
+                    background: store.activeDate === addDaysISO(todayISO(), -1) ? 'var(--ink)' : 'var(--canvas-deep)',
+                    color: store.activeDate === addDaysISO(todayISO(), -1) ? '#FFFDF9' : 'var(--ink)'
+                  }}
+                >
+                  Yesterday
+                </button>
+                <button
+                  type="button"
+                  onClick={() => store.setActiveDate(todayISO())}
+                  className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                  style={{
+                    background: store.activeDate === todayISO() ? 'var(--emerald)' : 'var(--canvas-deep)',
+                    color: store.activeDate === todayISO() ? '#FFFDF9' : 'var(--ink)'
+                  }}
+                >
+                  Today
+                </button>
+                <button
+                  type="button"
+                  onClick={() => store.setActiveDate(addDaysISO(todayISO(), 1))}
+                  className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                  style={{
+                    background: store.activeDate === addDaysISO(todayISO(), 1) ? 'var(--ink)' : 'var(--canvas-deep)',
+                    color: store.activeDate === addDaysISO(todayISO(), 1) ? '#FFFDF9' : 'var(--ink)'
+                  }}
+                >
+                  Tomorrow
+                </button>
+              </div>
+            </div>
+
+            {/* Session Toggle */}
+            <div className="s-card p-3.5 space-y-2">
+              <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
+                Delivery Session
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => store.setActiveSession('morning')}
+                  className="h-11 rounded-[12px] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                  style={{
+                    background: isMorning ? 'var(--gold-wash)' : 'var(--canvas)',
+                    border: `1.5px solid ${isMorning ? 'var(--gold)' : 'var(--hairline)'}`,
+                    color: isMorning ? 'var(--gold-deep)' : 'var(--ink-soft)'
+                  }}
+                >
+                  <Sun className="w-4 h-4" />
+                  Morning
+                </button>
+                <button
+                  type="button"
+                  onClick={() => store.setActiveSession('evening')}
+                  className="h-11 rounded-[12px] text-[13.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                  style={{
+                    background: !isMorning ? 'var(--buffalo-wash)' : 'var(--canvas)',
+                    border: `1.5px solid ${!isMorning ? 'var(--buffalo)' : 'var(--hairline)'}`,
+                    color: !isMorning ? 'var(--buffalo)' : 'var(--ink-soft)'
+                  }}
+                >
+                  <Moon className="w-4 h-4" />
+                  Evening
+                </button>
+              </div>
+            </div>
+          </div>
+        </ModalSheet>
 
         <AdminPanelSheet
           open={adminOpen}

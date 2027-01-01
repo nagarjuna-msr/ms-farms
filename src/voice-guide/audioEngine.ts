@@ -1,7 +1,9 @@
 /**
  * Lightweight, zero-dependency audio playback controller for Voice Guide walkthroughs.
- * Plays pre-generated MP3/WAV clips via HTMLAudioElement and falls back cleanly to
- * browser Web Speech Synthesis (e.g. te-IN) if offline or audio fails to load.
+ * Reuses a single persistent HTMLAudioElement (unlocked on the user's first tap) so
+ * mobile iOS/Android Auto-Play never stalls on Step 2+. Falls back gracefully to
+ * Web Speech Synthesis (with start watchdog) and a visual timed progress bar so
+ * Auto-Play is guaranteed never to deadlock.
  */
 
 export interface AudioCallbacks {
@@ -10,13 +12,55 @@ export interface AudioCallbacks {
   onStateChange?: (playing: boolean) => void;
 }
 
+// Tiny 44-byte valid silent WAV used to unlock mobile autoplay synchronously on user tap
+const SILENT_WAV_URI =
+  'data:audio/wav;base64,UklGRigAAABXQVZFZm10IBIAAAABAAEARKwAAIhYAQACABAAAABkYXRhAgAAAAEA';
+
 export class VoiceGuideAudioEngine {
   private audio: HTMLAudioElement | null = null;
   private activeToken = 0;
   private isPlaying = false;
   private muted = false;
+  private usingAudioElement = false;
   private callbacks: AudioCallbacks = {};
   private fallbackTimer: number | null = null;
+  private watchdogTimer: number | null = null;
+
+  private ensureAudio(): HTMLAudioElement | null {
+    if (typeof window === 'undefined' || typeof Audio === 'undefined') return null;
+    if (!this.audio) {
+      const el = new Audio();
+      el.preload = 'auto';
+      el.setAttribute('playsinline', 'true');
+      this.audio = el;
+    }
+    this.audio.muted = this.muted;
+    return this.audio;
+  }
+
+  /**
+   * Call synchronously inside the user's click handler (e.g. tapping a guide card)
+   * so iOS Safari & Android Chrome unlock the persistent HTMLAudioElement for all steps.
+   */
+  unlock() {
+    const el = this.ensureAudio();
+    if (!el) return;
+    try {
+      el.muted = true;
+      el.src = SILENT_WAV_URI;
+      const p = el.play();
+      if (p && typeof p.then === 'function') {
+        p.then(() => {
+          el.pause();
+          el.muted = this.muted;
+        }).catch(() => {
+          el.muted = this.muted;
+        });
+      }
+    } catch {
+      el.muted = this.muted;
+    }
+  }
 
   setMuted(muted: boolean) {
     this.muted = muted;
@@ -27,23 +71,35 @@ export class VoiceGuideAudioEngine {
     return this.muted;
   }
 
+  private clearTimers() {
+    if (this.fallbackTimer) {
+      globalThis.clearInterval(this.fallbackTimer);
+      this.fallbackTimer = null;
+    }
+    if (this.watchdogTimer) {
+      globalThis.clearTimeout(this.watchdogTimer);
+      this.watchdogTimer = null;
+    }
+  }
+
   stop() {
     this.activeToken += 1;
     this.isPlaying = false;
-    if (this.fallbackTimer) {
-      window.clearInterval(this.fallbackTimer);
-      this.fallbackTimer = null;
-    }
+    this.usingAudioElement = false;
+    this.clearTimers();
+
     if (this.audio) {
       try {
+        this.audio.ontimeupdate = null;
+        this.audio.onended = null;
+        this.audio.onerror = null;
         this.audio.pause();
-        this.audio.removeAttribute('src');
-        this.audio.load();
+        this.audio.currentTime = 0;
       } catch {
         // ignore
       }
-      this.audio = null;
     }
+
     if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.cancel();
@@ -51,6 +107,7 @@ export class VoiceGuideAudioEngine {
         // ignore
       }
     }
+
     this.callbacks.onProgress?.(0);
     this.callbacks.onStateChange?.(false);
   }
@@ -58,14 +115,14 @@ export class VoiceGuideAudioEngine {
   pause() {
     if (!this.isPlaying) return;
     this.isPlaying = false;
-    if (this.audio) {
+    this.clearTimers();
+    if (this.usingAudioElement && this.audio) {
       try {
         this.audio.pause();
       } catch {
         // ignore
       }
-    }
-    if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
+    } else if (typeof window !== 'undefined' && 'speechSynthesis' in window) {
       try {
         window.speechSynthesis.pause();
       } catch {
@@ -77,7 +134,7 @@ export class VoiceGuideAudioEngine {
 
   async resume(): Promise<void> {
     if (this.isPlaying) return;
-    if (this.audio) {
+    if (this.usingAudioElement && this.audio && this.audio.src) {
       try {
         await this.audio.play();
         this.isPlaying = true;
@@ -106,11 +163,10 @@ export class VoiceGuideAudioEngine {
     const token = this.activeToken;
     this.callbacks = callbacks;
 
-    if (opts.audioUrl) {
-      const el = new Audio(opts.audioUrl);
-      el.preload = 'auto';
+    const el = opts.audioUrl ? this.ensureAudio() : null;
+    if (opts.audioUrl && el) {
+      this.usingAudioElement = true;
       el.muted = this.muted;
-      this.audio = el;
 
       el.ontimeupdate = () => {
         if (this.activeToken !== token) return;
@@ -129,23 +185,59 @@ export class VoiceGuideAudioEngine {
 
       el.onerror = () => {
         if (this.activeToken !== token) return;
+        this.usingAudioElement = false;
         this.playSpeechFallback(token, opts.fallbackText, opts.lang || 'te-IN', callbacks);
       };
 
-      el.play()
-        .then(() => {
-          if (this.activeToken !== token) return;
+      try {
+        el.src = opts.audioUrl;
+        el.currentTime = 0;
+        const p = el.play();
+        if (p && typeof p.then === 'function') {
+          p.then(() => {
+            if (this.activeToken !== token) return;
+            this.isPlaying = true;
+            callbacks.onStateChange?.(true);
+          }).catch(() => {
+            if (this.activeToken !== token) return;
+            this.usingAudioElement = false;
+            this.playSpeechFallback(token, opts.fallbackText, opts.lang || 'te-IN', callbacks);
+          });
+        } else {
           this.isPlaying = true;
           callbacks.onStateChange?.(true);
-        })
-        .catch(() => {
-          if (this.activeToken !== token) return;
-          this.playSpeechFallback(token, opts.fallbackText, opts.lang || 'te-IN', callbacks);
-        });
+        }
+      } catch {
+        this.usingAudioElement = false;
+        this.playSpeechFallback(token, opts.fallbackText, opts.lang || 'te-IN', callbacks);
+      }
       return;
     }
 
     this.playSpeechFallback(token, opts.fallbackText, opts.lang || 'te-IN', callbacks);
+  }
+
+  private playVisualTimerFallback(token: number, text: string, callbacks: AudioCallbacks) {
+    if (this.activeToken !== token) return;
+    this.clearTimers();
+    this.usingAudioElement = false;
+    this.isPlaying = true;
+    callbacks.onStateChange?.(true);
+
+    let elapsed = 0;
+    const total = Math.max(3600, Math.min(7000, text.length * 65));
+    this.fallbackTimer = globalThis.setInterval(() => {
+      if (this.activeToken !== token) return;
+      elapsed += 120;
+      callbacks.onProgress?.(Math.min(1, elapsed / total));
+      if (elapsed >= total) {
+        this.clearTimers();
+        this.isPlaying = false;
+        callbacks.onProgress?.(1);
+        callbacks.onStateChange?.(false);
+        callbacks.onEnd?.();
+      }
+    }, 120) as unknown as number;
   }
 
   private playSpeechFallback(
@@ -154,25 +246,8 @@ export class VoiceGuideAudioEngine {
     lang: string,
     callbacks: AudioCallbacks
   ) {
-    if (typeof window === 'undefined') return;
-    if (!('speechSynthesis' in window)) {
-      // Visual-only timed fallback (~5s)
-      this.isPlaying = true;
-      callbacks.onStateChange?.(true);
-      let elapsed = 0;
-      const total = 4800;
-      this.fallbackTimer = globalThis.setInterval(() => {
-        if (this.activeToken !== token) return;
-        elapsed += 120;
-        callbacks.onProgress?.(Math.min(1, elapsed / total));
-        if (elapsed >= total) {
-          if (this.fallbackTimer) globalThis.clearInterval(this.fallbackTimer);
-          this.fallbackTimer = null;
-          this.isPlaying = false;
-          callbacks.onStateChange?.(false);
-          callbacks.onEnd?.();
-        }
-      }, 120) as unknown as number;
+    if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
+      this.playVisualTimerFallback(token, text, callbacks);
       return;
     }
 
@@ -185,22 +260,38 @@ export class VoiceGuideAudioEngine {
 
       const estDuration = Math.max(3500, text.length * 75);
       let elapsed = 0;
+      let started = false;
+
+      // Watchdog: if mobile Web Speech fails to fire onstart within 1.4s, run visual timer so Auto-Play never stalls
+      this.watchdogTimer = globalThis.setTimeout(() => {
+        if (this.activeToken !== token || started) return;
+        try {
+          window.speechSynthesis.cancel();
+        } catch {
+          // ignore
+        }
+        this.playVisualTimerFallback(token, text, callbacks);
+      }, 1400) as unknown as number;
 
       u.onstart = () => {
         if (this.activeToken !== token) return;
+        started = true;
+        if (this.watchdogTimer) {
+          globalThis.clearTimeout(this.watchdogTimer);
+          this.watchdogTimer = null;
+        }
         this.isPlaying = true;
         callbacks.onStateChange?.(true);
-        this.fallbackTimer = window.setInterval(() => {
+        this.fallbackTimer = globalThis.setInterval(() => {
           if (this.activeToken !== token) return;
           elapsed += 150;
           callbacks.onProgress?.(Math.min(0.96, elapsed / estDuration));
-        }, 150);
+        }, 150) as unknown as number;
       };
 
       u.onend = () => {
         if (this.activeToken !== token) return;
-        if (this.fallbackTimer) window.clearInterval(this.fallbackTimer);
-        this.fallbackTimer = null;
+        this.clearTimers();
         this.isPlaying = false;
         callbacks.onProgress?.(1);
         callbacks.onStateChange?.(false);
@@ -209,16 +300,16 @@ export class VoiceGuideAudioEngine {
 
       u.onerror = () => {
         if (this.activeToken !== token) return;
-        if (this.fallbackTimer) window.clearInterval(this.fallbackTimer);
-        this.fallbackTimer = null;
-        this.isPlaying = false;
-        callbacks.onStateChange?.(false);
+        this.clearTimers();
+        this.playVisualTimerFallback(token, text, callbacks);
       };
 
       window.speechSynthesis.speak(u);
     } catch {
-      this.isPlaying = false;
-      callbacks.onStateChange?.(false);
+      this.playVisualTimerFallback(token, text, callbacks);
     }
   }
 }
+
+/** Shared singleton so the catalog tap can unlock mobile audio synchronously before Player mounts */
+export const sharedVoiceGuideEngine = new VoiceGuideAudioEngine();

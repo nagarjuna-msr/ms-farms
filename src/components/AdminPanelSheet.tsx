@@ -424,31 +424,42 @@ export const AdminPanelSheet: React.FC<AdminPanelSheetProps> = ({
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Monthly (₹)</label>
                   <input
-                    type="number"
-                    min={0}
-                    value={cfgDraft.monthlyPrice}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, monthlyPrice: Number(e.target.value) || 0 })}
+                    type="text"
+                    inputMode="numeric"
+                    value={cfgDraft.monthlyPrice ? String(cfgDraft.monthlyPrice) : ''}
+                    placeholder="0"
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/\D/g, '');
+                      setCfgDraft({ ...cfgDraft, monthlyPrice: clean ? Math.min(99999, Number(clean)) : 0 });
+                    }}
                     className="ms-input tabular font-semibold"
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Yearly (₹)</label>
                   <input
-                    type="number"
-                    min={0}
-                    value={cfgDraft.yearlyPrice}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, yearlyPrice: Number(e.target.value) || 0 })}
+                    type="text"
+                    inputMode="numeric"
+                    value={cfgDraft.yearlyPrice ? String(cfgDraft.yearlyPrice) : ''}
+                    placeholder="0"
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/\D/g, '');
+                      setCfgDraft({ ...cfgDraft, yearlyPrice: clean ? Math.min(999999, Number(clean)) : 0 });
+                    }}
                     className="ms-input tabular font-semibold"
                   />
                 </div>
                 <div className="space-y-1">
                   <label className="text-[11px] font-semibold text-[var(--ink-faint)]">Trial Days</label>
                   <input
-                    type="number"
-                    min={0}
-                    max={60}
-                    value={cfgDraft.trialDays}
-                    onChange={(e) => setCfgDraft({ ...cfgDraft, trialDays: Number(e.target.value) || 0 })}
+                    type="text"
+                    inputMode="numeric"
+                    value={cfgDraft.trialDays ? String(cfgDraft.trialDays) : ''}
+                    placeholder="0"
+                    onChange={(e) => {
+                      const clean = e.target.value.replace(/\D/g, '');
+                      setCfgDraft({ ...cfgDraft, trialDays: clean ? Math.min(365, Number(clean)) : 0 });
+                    }}
                     className="ms-input tabular font-semibold"
                   />
                 </div>

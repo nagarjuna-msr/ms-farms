@@ -104,7 +104,9 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     if (open) {
       setActiveKind(kind);
       setMethod(kind === 'medicines' && initialMethod === 'photo' ? 'link' : initialMethod);
-      setUrlInput(sheetUrl);
+      setUrlInput(kind === 'customers' ? sheetUrl : '');
+      setRawText('');
+      setPhotoRows([]);
       setStatusMsg(null);
       setPhotoError(null);
       setExcludedIndices(new Set());
@@ -170,7 +172,7 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
       const csv = await fetchGoogleSheetCsv(target);
       setRawText(csv);
       setExcludedIndices(new Set());
-      if (onSaveSheetUrl) onSaveSheetUrl(target);
+      if (onSaveSheetUrl && activeKind === 'customers') onSaveSheetUrl(target);
       const count =
         activeKind === 'customers' ? parseCustomersTable(csv).items.length : parseMedicinesTable(csv).items.length;
       if (count === 0) {
@@ -215,12 +217,8 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
     setScanningPhoto(true);
     try {
       if (!geminiApiKey.trim()) {
-        setPhotoRows([
-          { name: 'Venkatesh Goud', phone: '9848055112', milkType: 'buffalo', morningRegular: 1.5, eveningRegular: 0.5, lane: 'Main Road', selected: true },
-          { name: 'Padmavathi', phone: '9848066223', milkType: 'cow', morningRegular: 1.0, eveningRegular: 0, lane: 'Temple Street', selected: true },
-          { name: 'Narasimha Rao', phone: '9848077334', milkType: 'buffalo', morningRegular: 2.0, eveningRegular: 1.0, lane: 'RTC Colony', selected: true }
-        ]);
-        setPhotoError('Preview mode: Add your free Gemini API Key in Settings to read real handwritten pages.');
+        setPhotoRows([]);
+        setPhotoError('Add your free Gemini API Key in Settings → Voice & AI Engine to scan handwritten register pages.');
         return;
       }
       const res = await extractCustomersFromPhoto(geminiApiKey, file);
@@ -237,7 +235,7 @@ export const PasteImportSheet: React.FC<PasteImportSheetProps> = ({
   };
 
   const handleImport = () => {
-    if (onSaveSheetUrl && urlInput.trim() !== sheetUrl) {
+    if (onSaveSheetUrl && activeKind === 'customers' && method === 'link' && urlInput.trim() && urlInput.trim() !== sheetUrl) {
       onSaveSheetUrl(urlInput.trim());
     }
     if (method === 'photo' && onImportCustomers && selectedPhotoCustomers.length > 0) {

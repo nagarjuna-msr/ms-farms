@@ -353,5 +353,44 @@ check('normalizeIndianPhone rejects "+", "+91", "0", dummy phones & strips 91 pr
   assert.equal(mod.normalizeIndianPhone('09515135665'), '9515135665');
 });
 
+check('v10 regression guards: Milk Rate input never clamps onChange to 10; Voice Guide uses persistent unlocked audio; deleteSavedSheet wired', () => {
+  const settingsSrc = fs.readFileSync(path.join(ROOT, 'src/components/SettingsAuditSheet.tsx'), 'utf8');
+  assert(!settingsSrc.includes('Math.max(10, Number(e.target.value)'), 'Milk Rate input must NOT clamp onChange to 10!');
+  assert(settingsSrc.includes('buffRateDraft') && settingsSrc.includes('cowRateDraft'), 'Milk rates must use string drafts for clean deletion');
+
+  const engineSrc = fs.readFileSync(path.join(ROOT, 'src/voice-guide/audioEngine.ts'), 'utf8');
+  assert(engineSrc.includes('sharedVoiceGuideEngine') && engineSrc.includes('unlock()'), 'VoiceGuideAudioEngine must expose shared singleton + unlock()');
+
+  const storeSrc = fs.readFileSync(path.join(ROOT, 'src/store/useFarmStore.ts'), 'utf8');
+  assert(storeSrc.includes('deleteSavedSheet'), 'useFarmStore must support individual deleteSavedSheet');
+
+  // Verify "Customer Phone" header maps to phone BEFORE name
+  const phoneFirstCsv = 'Customer Phone,Customer Name,Milk,Morning\n9848012345,Ramesh,Buffalo,1.5';
+  const parsed = mod.parseCustomersTable(phoneFirstCsv);
+  assert.equal(parsed.items.length, 1);
+  assert.equal(parsed.items[0].name, 'Ramesh');
+  assert.equal(parsed.items[0].phone, '9848012345');
+
+  // Verify mergeCustomersBatch preserves customRate & paused active state on Update
+  const existing = [
+    {
+      id: 'c-1',
+      name: 'Ramesh',
+      phone: '9848012345',
+      milkType: 'buffalo',
+      morningRegular: 1.0,
+      eveningRegular: 0.5,
+      lane: 'Temple Street',
+      shedId: 'shed1',
+      customRate: 90,
+      active: false
+    }
+  ];
+  const merged = mod.mergeCustomersBatch(existing, parsed.items, 'update', 1700000000002);
+  assert.equal(merged.nextCustomers[0].customRate, 90, 'Must preserve customRate when sheet omits Rate column');
+  assert.equal(merged.nextCustomers[0].lane, 'Temple Street', 'Must preserve real lane when sheet omits Lane column');
+  assert.equal(merged.nextCustomers[0].active, false, 'Must not silently un-pause paused customers');
+});
+
 console.log(`\n=== DRY-RUN SUMMARY: ${passed} PASSED, ${failed} FAILED ===\n`);
 if (failed > 0) process.exit(1);

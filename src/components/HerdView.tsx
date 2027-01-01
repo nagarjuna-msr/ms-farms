@@ -874,12 +874,21 @@ export const HerdView: React.FC<HerdViewProps> = ({
               <button
                 type="button"
                 onClick={() => {
+                  const existingSch = (rescheduleAnimal.schedules || []).find(
+                    (s) => s.protocol.toLowerCase() === resProtocol.toLowerCase()
+                  );
+                  const protoDef = PROTOCOL_DEFAULTS.find(
+                    (p) => p.protocol.toLowerCase() === resProtocol.toLowerCase()
+                  );
+                  const isCalf = isCalfOn(rescheduleAnimal);
+                  const fallbackAdult = existingSch?.adultIntervalMonths ?? protoDef?.adultIntervalMonths ?? 3;
+                  const fallbackCalf = existingSch?.calfIntervalMonths ?? protoDef?.calfIntervalMonths ?? 1;
                   onLogBatchSchedule({
                     animalIds: [rescheduleAnimal.id],
                     protocol: resProtocol,
                     doneDate: todayISO(),
-                    adultIntervalMonths: isCalfOn(rescheduleAnimal) ? 3 : resIntervalM,
-                    calfIntervalMonths: isCalfOn(rescheduleAnimal) ? resIntervalM : 1,
+                    adultIntervalMonths: isCalf ? fallbackAdult : resIntervalM,
+                    calfIntervalMonths: isCalf ? resIntervalM : fallbackCalf,
                     medicineId: resMedId || undefined
                   });
                   setRescheduleAnimalId(null);
@@ -1036,6 +1045,11 @@ export const HerdView: React.FC<HerdViewProps> = ({
                     setBatchProtocol(p.protocol);
                     setBatchAdultM(String(p.adultIntervalMonths));
                     setBatchCalfM(String(p.calfIntervalMonths));
+                    if (/deworm/i.test(p.protocol)) {
+                      setBatchMedId('med-fentas');
+                    } else {
+                      setBatchMedId('');
+                    }
                   }}
                   className="h-9 px-3.5 rounded-full text-[13px] font-semibold press"
                   style={{
@@ -1345,8 +1359,10 @@ export const HerdView: React.FC<HerdViewProps> = ({
             <button
               type="button"
               onClick={() => {
-                onDeleteMedicine(editingMedId);
-                setMedModalOpen(false);
+                if (window.confirm('Delete this medicine from your kit?')) {
+                  onDeleteMedicine(editingMedId);
+                  setMedModalOpen(false);
+                }
               }}
               className="w-9 h-9 rounded-full flex items-center justify-center press"
               style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}

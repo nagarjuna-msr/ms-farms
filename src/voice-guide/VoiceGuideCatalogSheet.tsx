@@ -1,6 +1,7 @@
 import React, { useMemo, useState } from 'react';
 import { Clock, Headphones, Play, Volume2 } from 'lucide-react';
 import type { VoiceGuide, VoiceGuideMode } from './types';
+import { sharedVoiceGuideEngine } from './audioEngine';
 import { ModalSheet } from '../components/ModalSheet';
 import { ChipRail } from '../components/UIPrimitives';
 
@@ -112,6 +113,8 @@ export function VoiceGuideCatalogSheet<TAction = Record<string, unknown>>({
               key={guide.id}
               type="button"
               onClick={() => {
+                // Unlock persistent mobile <audio> synchronously inside this user tap!
+                sharedVoiceGuideEngine.unlock();
                 onClose();
                 onSelectGuide(guide, defaultMode);
               }}

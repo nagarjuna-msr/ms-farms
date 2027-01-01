@@ -178,6 +178,8 @@ export const AISheet: React.FC<AISheetProps> = ({
   const [inputText, setInputText] = useState('');
   const [recording, setRecording] = useState(false);
   const [recSeconds, setRecSeconds] = useState(0);
+  const recSecondsRef = useRef(0);
+  recSecondsRef.current = recSeconds;
   const [liveTranscript, setLiveTranscript] = useState('');
   const [busyLabel, setBusyLabel] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
@@ -203,7 +205,7 @@ export const AISheet: React.FC<AISheetProps> = ({
     hasGeminiKey && (activeEngine === 'gemini' || activeEngine === 'hybrid');
 
   const todayStats = getSessionStats(data, activeDate, activeSession, shedFilter);
-  const monthFin = getMonthlyFinances(data, currentMonthISO(), shedFilter);
+  const monthFin = getMonthlyFinances(data, activeDate.slice(0, 7) || currentMonthISO(), shedFilter);
   const vacSummary = getHerdVaccineSummary(data, shedFilter);
 
   useEffect(() => {
@@ -683,7 +685,7 @@ export const AISheet: React.FC<AISheetProps> = ({
           setRecording(false);
           if (cancelledRef.current) return;
 
-          const durLabel = formatTimer(recSeconds);
+          const durLabel = formatTimer(recSecondsRef.current);
           const actualType = mr.mimeType || mimeType || 'audio/webm';
           const blob = new Blob(chunksRef.current, { type: actualType });
           if (blob.size < 300) {
@@ -1098,16 +1100,14 @@ export const AISheet: React.FC<AISheetProps> = ({
                     <span>{act.type === 'delivery_set' ? 'Set:' : 'Change:'}</span>
                     <input
                       type="number"
-                      step="0.5"
-                      value={act.type === 'delivery_set' ? act.qty ?? 1 : act.delta ?? 0.5}
-                      onChange={(e) =>
-                        onEdit(
-                          i,
-                          act.type === 'delivery_set'
-                            ? { qty: parseFloat(e.target.value) || 0 }
-                            : { delta: parseFloat(e.target.value) || 0.5 }
-                        )
-                      }
+                      step="any"
+                      value={act.type === 'delivery_set' ? (act.qty ?? '') : (act.delta ?? '')}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const num = raw === '' ? 0 : parseFloat(raw);
+                        if (!Number.isFinite(num)) return;
+                        onEdit(i, act.type === 'delivery_set' ? { qty: num } : { delta: num });
+                      }}
                       className="ai-chip-edit w-16 text-xs tabular outline-none"
                     />
                     <span>L ({act.session || activeSession})</span>
@@ -1131,9 +1131,13 @@ export const AISheet: React.FC<AISheetProps> = ({
                     </select>
                     <input
                       type="number"
-                      step="0.5"
-                      value={act.qty ?? 30}
-                      onChange={(e) => onEdit(i, { qty: parseFloat(e.target.value) || 0 })}
+                      step="any"
+                      value={act.qty ?? ''}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const num = raw === '' ? 0 : parseFloat(raw);
+                        if (Number.isFinite(num)) onEdit(i, { qty: num });
+                      }}
                       className="ai-chip-edit w-16 text-xs tabular outline-none"
                     />
                     <span>L ({act.session || activeSession})</span>
@@ -1170,9 +1174,14 @@ export const AISheet: React.FC<AISheetProps> = ({
                     <span>₹</span>
                     <input
                       type="number"
-                      step="50"
-                      value={act.amount ?? 0}
-                      onChange={(e) => onEdit(i, { amount: parseInt(e.target.value, 10) || 0 })}
+                      step="any"
+                      value={act.amount ? act.amount : ''}
+                      placeholder="0"
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        const num = raw === '' ? 0 : parseInt(raw, 10);
+                        if (Number.isFinite(num)) onEdit(i, { amount: num });
+                      }}
                       className="ai-chip-edit w-20 text-xs tabular outline-none"
                     />
                     <span className="truncate">{act.note}</span>

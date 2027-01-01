@@ -168,17 +168,31 @@ export function useFarmStore() {
   // ==================== DELIVERY MUTATIONS ====================
   const adjustDeliveryQty = useCallback(
     (customerId: string, delta: number, date = activeDate, session = activeSession) => {
-      const cust = data.customers.find((c) => c.id === customerId);
-      if (!cust) return;
-      const key = overrideKey(date, session, customerId);
-      const reg = session === 'morning' ? cust.morningRegular : cust.eveningRegular;
-      const prevOv = data.deliveryOverrides[key];
-      const prevQty = prevOv ? (prevOv.off ? 0 : prevOv.qty) : reg;
-      const nextQty = Math.max(0, +(prevQty + delta).toFixed(1));
-      const nextOff = nextQty === 0;
-
+      let toastLabel = '';
       mutateWithAudit(
         (prev) => {
+          const cust = prev.customers.find((c) => c.id === customerId);
+          if (!cust) {
+            return {
+              next: prev,
+              entry: {
+                source: 'manual',
+                engineUsed: 'Manual Tap',
+                shedContext: 'all',
+                utterance: 'No-op',
+                summary: 'Customer not found',
+                diff: ''
+              }
+            };
+          }
+          const key = overrideKey(date, session, customerId);
+          const reg = session === 'morning' ? cust.morningRegular : cust.eveningRegular;
+          const prevOv = prev.deliveryOverrides[key];
+          const prevQty = prevOv ? (prevOv.off ? 0 : prevOv.qty) : reg;
+          const nextQty = Math.max(0, +(prevQty + delta).toFixed(1));
+          const nextOff = nextQty === 0;
+          toastLabel = `${cust.name}: ${nextOff ? 'Marked OFF' : `${nextQty.toFixed(1)} L`}`;
+
           const nextOverrides = { ...prev.deliveryOverrides };
           if (!nextOff && nextQty === reg) delete nextOverrides[key];
           else nextOverrides[key] = { off: nextOff, qty: nextQty };
@@ -190,30 +204,45 @@ export function useFarmStore() {
               engineUsed: 'Manual Tap',
               shedContext: 'all',
               utterance: `Adjusted ${cust.name} (${session})`,
-              summary: `${cust.name}: ${nextOff ? 'Marked OFF' : `${nextQty.toFixed(1)} L`}`,
+              summary: toastLabel,
               diff: `${prevQty.toFixed(1)} L → ${nextOff ? 'OFF' : `${nextQty.toFixed(1)} L`}`,
               snapshot: { deliveryOverrides: { [key]: prevOv } }
             }
           };
         },
-        `${cust.name}: ${nextOff ? 'Marked OFF' : `${nextQty.toFixed(1)} L`}`
+        undefined
       );
+      if (toastLabel) showToast(toastLabel);
     },
-    [activeDate, activeSession, data.customers, data.deliveryOverrides, mutateWithAudit]
+    [activeDate, activeSession, mutateWithAudit, showToast]
   );
 
   const toggleDeliveryOff = useCallback(
     (customerId: string, date = activeDate, session = activeSession) => {
-      const cust = data.customers.find((c) => c.id === customerId);
-      if (!cust) return;
-      const key = overrideKey(date, session, customerId);
-      const reg = session === 'morning' ? cust.morningRegular : cust.eveningRegular;
-      const prevOv = data.deliveryOverrides[key];
-      const currentlyOff = prevOv?.off ?? false;
-      const prevQty = prevOv ? (prevOv.off ? 0 : prevOv.qty) : reg;
-
+      let toastLabel = '';
       mutateWithAudit(
         (prev) => {
+          const cust = prev.customers.find((c) => c.id === customerId);
+          if (!cust) {
+            return {
+              next: prev,
+              entry: {
+                source: 'manual',
+                engineUsed: 'Manual Tap',
+                shedContext: 'all',
+                utterance: 'No-op',
+                summary: 'Customer not found',
+                diff: ''
+              }
+            };
+          }
+          const key = overrideKey(date, session, customerId);
+          const reg = session === 'morning' ? cust.morningRegular : cust.eveningRegular;
+          const prevOv = prev.deliveryOverrides[key];
+          const currentlyOff = prevOv?.off ?? false;
+          const prevQty = prevOv ? (prevOv.off ? 0 : prevOv.qty) : reg;
+          toastLabel = `${cust.name} ${currentlyOff ? 'restored' : 'marked OFF'}`;
+
           const nextOverrides = { ...prev.deliveryOverrides };
           if (currentlyOff) delete nextOverrides[key];
           else nextOverrides[key] = { off: true, qty: 0 };
@@ -230,10 +259,11 @@ export function useFarmStore() {
             }
           };
         },
-        `${cust.name} ${currentlyOff ? 'restored' : 'marked OFF'}`
+        undefined
       );
+      if (toastLabel) showToast(toastLabel);
     },
-    [activeDate, activeSession, data.customers, data.deliveryOverrides, mutateWithAudit]
+    [activeDate, activeSession, mutateWithAudit, showToast]
   );
 
   const restoreDeliveryRegular = useCallback(
@@ -331,63 +361,71 @@ export function useFarmStore() {
 
   const closeAndAdvanceSession = useCallback(
     (date = activeDate, session = activeSession) => {
-      const prevClosed = data.closedSessions[date] ?? { morning: false, evening: false };
-      const stats = getSessionStats(data, date, session, 'all');
-      const yld = getSessionMilkYield(data, date, session);
       const sheetId = `sheet-${date}-${session}-${Date.now()}`;
-      const rows = data.customers
-        .filter((c) => c.active)
-        .map((c) => {
-          const eff = getEffectiveDelivery(data, date, session, c);
-          const rate = getCustomerRate(c, data);
-          return {
-            customerId: c.id,
-            name: c.name,
-            phone: c.phone,
-            milkType: c.milkType,
-            qty: eff.qty,
-            off: eff.off,
-            amount: Math.round(eff.qty * rate)
-          };
-        });
-
-      const newSheet: SavedSessionSheet = {
-        id: sheetId,
-        date,
-        session,
-        closedAt: `${date}, ${nowTimeLabel()}`,
-        yieldBuff: yld.buffalo,
-        yieldCow: yld.cow,
-        deliveredBuff: stats.buffaloL,
-        deliveredCow: stats.cowL,
-        salesAmount: stats.revenue,
-        offCount: stats.offCount,
-        rows
-      };
 
       mutateWithAudit(
-        (prev) => ({
-          next: {
-            ...prev,
-            closedSessions: {
-              ...prev.closedSessions,
-              [date]: { ...prevClosed, [session]: true }
+        (prev) => {
+          const prevClosed = prev.closedSessions[date] ?? { morning: false, evening: false };
+          const stats = getSessionStats(prev, date, session, 'all');
+          const yld = getSessionMilkYield(prev, date, session);
+          const rows = prev.customers
+            .filter((c) => c.active)
+            .map((c) => {
+              const eff = getEffectiveDelivery(prev, date, session, c);
+              const rate = getCustomerRate(c, prev);
+              return {
+                customerId: c.id,
+                name: c.name,
+                phone: c.phone,
+                milkType: c.milkType,
+                qty: eff.qty,
+                off: eff.off,
+                amount: Math.round(eff.qty * rate)
+              };
+            });
+
+          const newSheet: SavedSessionSheet = {
+            id: sheetId,
+            date,
+            session,
+            closedAt: `${date}, ${nowTimeLabel()}`,
+            yieldBuff: yld.buffalo,
+            yieldCow: yld.cow,
+            deliveredBuff: stats.buffaloL,
+            deliveredCow: stats.cowL,
+            salesAmount: stats.revenue,
+            offCount: stats.offCount,
+            rows
+          };
+
+          // Upsert by (date, session) so re-closing a date+session never duplicates revenue
+          const existingSame = (prev.savedSheets || []).filter((s) => s.date === date && s.session === session);
+          const others = (prev.savedSheets || []).filter((s) => !(s.date === date && s.session === session));
+
+          return {
+            next: {
+              ...prev,
+              closedSessions: {
+                ...prev.closedSessions,
+                [date]: { ...prevClosed, [session]: true }
+              },
+              savedSheets: [newSheet, ...others].slice(0, 120)
             },
-            savedSheets: [newSheet, ...(prev.savedSheets || [])].slice(0, 120)
-          },
-          entry: {
-            source: 'manual',
-            engineUsed: 'Session Close',
-            shedContext: 'all',
-            utterance: `Closed ${session} session (${date})`,
-            summary: `Saved ${session === 'morning' ? 'Morning' : 'Evening'} sheet (${stats.delivered} L · ₹${stats.revenue.toLocaleString('en-IN')})`,
-            diff: `${stats.delivered} L delivered · Moved to next session`,
-            snapshot: {
-              closedSessions: { [date]: prevClosed },
-              savedSheetsAddedIds: [sheetId]
+            entry: {
+              source: 'manual',
+              engineUsed: 'Session Close',
+              shedContext: 'all',
+              utterance: `Closed ${session} session (${date})`,
+              summary: `Saved ${session === 'morning' ? 'Morning' : 'Evening'} sheet (${stats.delivered} L · ₹${stats.revenue.toLocaleString('en-IN')})`,
+              diff: `${stats.delivered} L delivered · Moved to next session`,
+              snapshot: {
+                closedSessions: { [date]: { [session]: prevClosed[session] } },
+                savedSheetsAddedIds: [sheetId],
+                savedSheetsRemoved: existingSame.length ? existingSame : undefined
+              }
             }
-          }
-        }),
+          };
+        },
         session === 'morning'
           ? `Morning sheet saved! Moved to Evening.`
           : `Evening sheet saved! Moved to tomorrow Morning.`
@@ -400,7 +438,59 @@ export function useFarmStore() {
         setActiveDate(addDaysISO(date, 1));
       }
     },
-    [activeDate, activeSession, data, mutateWithAudit]
+    [activeDate, activeSession, mutateWithAudit]
+  );
+
+  const deleteSavedSheet = useCallback(
+    (sheetId: string, jumpToSession = false) => {
+      const target = (data.savedSheets || []).find((s) => s.id === sheetId);
+      if (!target) return;
+
+      mutateWithAudit(
+        (prev) => {
+          const remaining = (prev.savedSheets || []).filter((s) => s.id !== sheetId);
+          const stillHasSameSlot = remaining.some((s) => s.date === target.date && s.session === target.session);
+          const prevDayClosed = prev.closedSessions[target.date] ?? { morning: false, evening: false };
+          const nextClosed = stillHasSameSlot
+            ? prev.closedSessions
+            : {
+                ...prev.closedSessions,
+                [target.date]: { ...prevDayClosed, [target.session]: false }
+              };
+
+          return {
+            next: {
+              ...prev,
+              savedSheets: remaining,
+              closedSessions: nextClosed
+            },
+            entry: {
+              source: 'manual',
+              engineUsed: 'Sheets',
+              shedContext: 'all',
+              utterance: `Deleted ${target.session} sheet (${target.date})`,
+              summary: `Deleted ${target.session === 'morning' ? 'Morning' : 'Evening'} sheet (${target.date})`,
+              diff: stillHasSameSlot ? 'Removed duplicate sheet' : 'Sheet deleted & session unlocked for re-edit',
+              snapshot: {
+                savedSheetsRemoved: [target],
+                closedSessions: stillHasSameSlot
+                  ? undefined
+                  : { [target.date]: { [target.session]: prevDayClosed[target.session] } }
+              }
+            }
+          };
+        },
+        jumpToSession
+          ? `Deleted sheet & opened ${target.date} (${target.session}) for editing`
+          : `Deleted ${target.session === 'morning' ? 'Morning' : 'Evening'} sheet — session unlocked`
+      );
+
+      if (jumpToSession) {
+        setActiveDate(target.date);
+        setActiveSession(target.session);
+      }
+    },
+    [data.savedSheets, mutateWithAudit]
   );
 
   const toggleCloseSession = useCallback(
@@ -426,7 +516,7 @@ export function useFarmStore() {
             utterance: `Reopened ${session} session (${date})`,
             summary: `${session === 'morning' ? 'Morning' : 'Evening'} session reopened`,
             diff: 'Closed → Open',
-            snapshot: { closedSessions: { [date]: prevClosed } }
+            snapshot: { closedSessions: { [date]: { [session]: prevClosed[session] } } }
           }
         }),
         `${session === 'morning' ? 'Morning' : 'Evening'} session reopened`
@@ -470,42 +560,56 @@ export function useFarmStore() {
     (id: string) => {
       const target = data.customers.find((c) => c.id === id);
       if (!target) return;
-      const targetIdx = data.customers.findIndex((c) => c.id === id);
 
-      const removedOverrides: Record<string, (typeof data.deliveryOverrides)[string]> = {};
-      for (const [k, v] of Object.entries(data.deliveryOverrides)) {
-        if (k.endsWith(`_${id}`)) removedOverrides[k] = v;
-      }
-
-      setData((prev) => {
-        const nextOverrides = { ...prev.deliveryOverrides };
-        for (const k of Object.keys(nextOverrides)) {
-          if (k.endsWith(`_${id}`)) delete nextOverrides[k];
-        }
-        return {
-          ...prev,
-          customers: prev.customers.filter((c) => c.id !== id),
-          deliveryOverrides: nextOverrides,
-          lastUpdatedAt: new Date().toISOString()
-        };
-      });
-
-      showToast(`Deleted customer: ${target.name}`, undefined, () => {
-        setData((prev) => {
-          if (prev.customers.some((c) => c.id === target.id)) return prev;
-          const restored = [...prev.customers];
-          restored.splice(Math.min(targetIdx, restored.length), 0, target);
+      mutateWithAudit(
+        (prev) => {
+          const found = prev.customers.find((c) => c.id === id);
+          if (!found) {
+            return {
+              next: prev,
+              entry: {
+                source: 'manual',
+                engineUsed: 'Deliveries',
+                shedContext: 'all',
+                utterance: 'Delete customer',
+                summary: 'Customer already removed',
+                diff: ''
+              }
+            };
+          }
+          const removedOverrides: Record<string, (typeof prev.deliveryOverrides)[string]> = {};
+          const nextOverrides = { ...prev.deliveryOverrides };
+          for (const [k, v] of Object.entries(nextOverrides)) {
+            const parts = k.split('_');
+            if (parts.slice(2).join('_') === id) {
+              removedOverrides[k] = v;
+              delete nextOverrides[k];
+            }
+          }
           return {
-            ...prev,
-            customers: restored,
-            deliveryOverrides: { ...prev.deliveryOverrides, ...removedOverrides },
-            lastUpdatedAt: new Date().toISOString()
+            next: {
+              ...prev,
+              customers: prev.customers.filter((c) => c.id !== id),
+              deliveryOverrides: nextOverrides
+            },
+            entry: {
+              source: 'manual',
+              engineUsed: 'Deliveries',
+              shedContext: 'all',
+              utterance: `Deleted customer ${found.name}`,
+              summary: `Deleted customer: ${found.name}`,
+              diff: `Removed from route`,
+              snapshot: {
+                customersRemoved: [found],
+                deliveryOverrides: Object.keys(removedOverrides).length ? removedOverrides : undefined
+              }
+            }
           };
-        });
-        showToast(`Restored customer: ${target.name} ✓`);
-      });
+        },
+        `Deleted customer: ${target.name}`
+      );
     },
-    [data.customers, data.deliveryOverrides, showToast]
+    [data.customers, mutateWithAudit]
   );
 
   const upsertCustomersBatch = useCallback(
@@ -921,14 +1025,28 @@ export function useFarmStore() {
 
   const deleteExpense = useCallback(
     (id: string) => {
-      setData((prev) => ({
-        ...prev,
-        expenses: prev.expenses.filter((e) => e.id !== id),
-        lastUpdatedAt: new Date().toISOString()
-      }));
-      showToast('Expense deleted');
+      const target = data.expenses.find((e) => e.id === id);
+      if (!target) return;
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            expenses: prev.expenses.filter((e) => e.id !== id)
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Balance',
+            shedContext: 'all',
+            utterance: `Deleted expense: ${target.category}`,
+            summary: `Deleted expense ₹${target.amount.toLocaleString('en-IN')}`,
+            diff: `Removed ${target.category}`,
+            snapshot: { expensesRemoved: [target] }
+          }
+        }),
+        `Deleted expense ₹${target.amount.toLocaleString('en-IN')}`
+      );
     },
-    [showToast]
+    [data.expenses, mutateWithAudit]
   );
 
   const addExtraIncome = useCallback(
@@ -962,14 +1080,28 @@ export function useFarmStore() {
 
   const deleteExtraIncome = useCallback(
     (id: string) => {
-      setData((prev) => ({
-        ...prev,
-        extraIncomes: (prev.extraIncomes || []).filter((i) => i.id !== id),
-        lastUpdatedAt: new Date().toISOString()
-      }));
-      showToast('Income entry deleted');
+      const target = (data.extraIncomes || []).find((i) => i.id === id);
+      if (!target) return;
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            extraIncomes: (prev.extraIncomes || []).filter((i) => i.id !== id)
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Balance',
+            shedContext: 'all',
+            utterance: `Deleted income: ${target.category}`,
+            summary: `Deleted income ₹${target.amount.toLocaleString('en-IN')}`,
+            diff: `Removed ${target.category}`,
+            snapshot: { incomesRemoved: [target] }
+          }
+        }),
+        `Deleted income ₹${target.amount.toLocaleString('en-IN')}`
+      );
     },
-    [showToast]
+    [data.extraIncomes, mutateWithAudit]
   );
 
   const recordPayment = useCallback(
@@ -982,7 +1114,7 @@ export function useFarmStore() {
         customerId,
         month,
         amount: Math.round(amount),
-        date: todayISO(),
+        date: activeDate,
         method,
         note: `${method} payment`
       };
@@ -1002,19 +1134,34 @@ export function useFarmStore() {
         `Marked Paid: ${cust.name} (₹${payment.amount.toLocaleString('en-IN')})`
       );
     },
-    [data.customers, mutateWithAudit]
+    [activeDate, data.customers, mutateWithAudit]
   );
 
   const clearMonthPayments = useCallback(
     (customerId: string, month: string) => {
-      setData((prev) => ({
-        ...prev,
-        payments: prev.payments.filter((p) => !(p.customerId === customerId && p.month === month)),
-        lastUpdatedAt: new Date().toISOString()
-      }));
-      showToast('Marked unpaid');
+      const cust = data.customers.find((c) => c.id === customerId);
+      const removed = data.payments.filter((p) => p.customerId === customerId && p.month === month);
+      if (removed.length === 0) return;
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            payments: prev.payments.filter((p) => !(p.customerId === customerId && p.month === month))
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Bills',
+            shedContext: 'all',
+            utterance: `Marked unpaid: ${cust?.name || customerId}`,
+            summary: `Marked unpaid: ${cust?.name || 'Customer'} (${month})`,
+            diff: `Cleared ${removed.length} payment${removed.length > 1 ? 's' : ''}`,
+            snapshot: { paymentsRemoved: removed }
+          }
+        }),
+        `Marked unpaid: ${cust?.name || 'Customer'}`
+      );
     },
-    [showToast]
+    [data.customers, data.payments, mutateWithAudit]
   );
 
   const markBillSent = useCallback((customerId: string, month: string) => {
@@ -1082,11 +1229,12 @@ export function useFarmStore() {
               };
               const buffBase = base.buffalo ?? { morning: curYield.buffalo, evening: curYield.buffalo };
               const cowBase = base.cow ?? { morning: curYield.cow, evening: curYield.cow };
+              const targetShed = act.shedId === 'shed2' ? 'shed2' : 'shed1';
               nextYields[activeDate] = {
                 ...base,
-                shed1: { ...base.shed1, [sess]: act.qty },
-                buffalo: { ...buffBase, [sess]: act.qty },
-                cow: { ...cowBase }
+                [targetShed]: { ...base[targetShed], [sess]: act.qty },
+                buffalo: targetShed === 'shed1' ? { ...buffBase, [sess]: act.qty } : { ...buffBase },
+                cow: targetShed === 'shed2' ? { ...cowBase, [sess]: act.qty } : { ...cowBase }
               };
               diffs.push(`Milk yield (${sess}) → ${act.qty} L`);
             } else if (act.type === 'vaccine_log' && act.animalId) {
@@ -1107,28 +1255,28 @@ export function useFarmStore() {
                 const interval = getScheduleIntervalMonths(
                   { adultIntervalMonths: adultM, calfIntervalMonths: calfM },
                   a,
-                  todayISO()
+                  activeDate
                 );
-                const nextDue = addMonthsISO(todayISO(), interval);
+                const nextDue = addMonthsISO(activeDate, interval);
                 const nextSchedules = [...(a.schedules || [])];
                 if (existing) {
                   const idx = nextSchedules.indexOf(existing);
                   nextSchedules[idx] = {
                     ...existing,
-                    lastDoneDate: todayISO(),
+                    lastDoneDate: activeDate,
                     nextDueDate: nextDue,
-                    history: [{ date: todayISO(), notes: 'Logged via AI' }, ...existing.history]
+                    history: [{ date: activeDate, notes: 'Logged via AI' }, ...existing.history]
                   };
                 } else {
                   nextSchedules.push({
                     id: `sch-ai-${Date.now()}`,
                     protocol: vName,
-                    lastDoneDate: todayISO(),
+                    lastDoneDate: activeDate,
                     nextDueDate: nextDue,
                     adultIntervalMonths: adultM,
                     calfIntervalMonths: calfM,
-                    medicineId: isDeworm ? 'med-deworm' : undefined,
-                    history: [{ date: todayISO(), notes: 'Logged via AI' }]
+                    medicineId: isDeworm ? 'med-fentas' : undefined,
+                    history: [{ date: activeDate, notes: 'Logged via AI' }]
                   });
                 }
 
@@ -1138,7 +1286,7 @@ export function useFarmStore() {
                         ...x,
                         schedules: nextSchedules,
                         vaccinations: [
-                          { id: `vac-ai-${Date.now()}`, name: vName, date: todayISO(), notes: 'Logged via AI' },
+                          { id: `vac-ai-${Date.now()}`, name: vName, date: activeDate, notes: 'Logged via AI' },
                           ...x.vaccinations
                         ]
                       })
@@ -1146,12 +1294,12 @@ export function useFarmStore() {
                 );
                 diffs.push(`${a.tag}: ${vName} Done (+${interval}m)`);
               }
-            } else if (act.type === 'expense_add' && act.amount) {
+            } else if (act.type === 'expense_add' && act.amount && act.amount > 0) {
               const expId = `exp-ai-${Date.now()}-${Math.floor(Math.random() * 999)}`;
               nextExpenses.unshift({
                 id: expId,
                 date: activeDate,
-                shedId: 'shed1',
+                shedId: act.shedId || 'shed1',
                 category: act.category || 'Feed',
                 amount: Math.round(act.amount),
                 note: act.note || draft.utterance
@@ -1223,7 +1371,12 @@ export function useFarmStore() {
         }
 
         const nextClosed = { ...prev.closedSessions };
-        if (snap?.closedSessions) Object.assign(nextClosed, snap.closedSessions);
+        if (snap?.closedSessions) {
+          for (const [d, val] of Object.entries(snap.closedSessions)) {
+            const existingDay = nextClosed[d] ?? { morning: false, evening: false };
+            nextClosed[d] = { ...existingDay, ...val };
+          }
+        }
 
         let nextHerd = prev.herd;
         if (snap?.animalPrev?.length) {
@@ -1231,24 +1384,48 @@ export function useFarmStore() {
           nextHerd = prev.herd.map((a) => map.get(a.id) ?? a);
         }
 
-        const nextExpenses = snap?.expensesAddedIds?.length
+        let nextCustomers = prev.customers;
+        if (snap?.customersRemoved?.length) {
+          const existingIds = new Set(prev.customers.map((c) => c.id));
+          const toRestore = snap.customersRemoved.filter((c) => !existingIds.has(c.id));
+          nextCustomers = [...toRestore, ...prev.customers];
+        }
+
+        let nextExpenses = snap?.expensesAddedIds?.length
           ? prev.expenses.filter((e) => !snap.expensesAddedIds!.includes(e.id))
           : prev.expenses;
+        if (snap?.expensesRemoved?.length) {
+          const existingIds = new Set(nextExpenses.map((e) => e.id));
+          nextExpenses = [...snap.expensesRemoved.filter((e) => !existingIds.has(e.id)), ...nextExpenses];
+        }
 
-        const nextIncomes = snap?.incomesAddedIds?.length
+        let nextIncomes = snap?.incomesAddedIds?.length
           ? (prev.extraIncomes || []).filter((i) => !snap.incomesAddedIds!.includes(i.id))
-          : prev.extraIncomes;
+          : prev.extraIncomes || [];
+        if (snap?.incomesRemoved?.length) {
+          const existingIds = new Set(nextIncomes.map((i) => i.id));
+          nextIncomes = [...snap.incomesRemoved.filter((i) => !existingIds.has(i.id)), ...nextIncomes];
+        }
 
-        const nextSheets = snap?.savedSheetsAddedIds?.length
+        let nextSheets = snap?.savedSheetsAddedIds?.length
           ? (prev.savedSheets || []).filter((s) => !snap.savedSheetsAddedIds!.includes(s.id))
-          : prev.savedSheets;
+          : prev.savedSheets || [];
+        if (snap?.savedSheetsRemoved?.length) {
+          const existingIds = new Set(nextSheets.map((s) => s.id));
+          nextSheets = [...snap.savedSheetsRemoved.filter((s) => !existingIds.has(s.id)), ...nextSheets];
+        }
 
-        const nextPayments = snap?.paymentsAddedIds?.length
+        let nextPayments = snap?.paymentsAddedIds?.length
           ? prev.payments.filter((p) => !snap.paymentsAddedIds!.includes(p.id))
           : prev.payments;
+        if (snap?.paymentsRemoved?.length) {
+          const existingIds = new Set(nextPayments.map((p) => p.id));
+          nextPayments = [...snap.paymentsRemoved.filter((p) => !existingIds.has(p.id)), ...nextPayments];
+        }
 
         return {
           ...prev,
+          customers: nextCustomers,
           deliveryOverrides: nextOverrides,
           dailyYields: nextYields,
           closedSessions: nextClosed,
@@ -1363,6 +1540,7 @@ export function useFarmStore() {
     setMilkYield,
     setShedYield,
     closeAndAdvanceSession,
+    deleteSavedSheet,
     toggleCloseSession,
     addCustomer,
     updateCustomer,

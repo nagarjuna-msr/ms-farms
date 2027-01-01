@@ -89,6 +89,9 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   const [tab, setTab] = useState<'settings' | 'audit'>(initialTab);
   const [showFirebaseInput, setShowFirebaseInput] = useState(false);
   const [clearPanelOpen, setClearPanelOpen] = useState(false);
+  const [farmNameDraft, setFarmNameDraft] = useState(data.settings.farmName || 'MS Farms');
+  const [buffRateDraft, setBuffRateDraft] = useState(String(data.settings.rates.buffalo));
+  const [cowRateDraft, setCowRateDraft] = useState(String(data.settings.rates.cow));
   const [clearOpts, setClearOpts] = useState({
     customers: false,
     herd: false,
@@ -102,8 +105,13 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
     if (open) {
       setTab(initialTab);
       setClearPanelOpen(false);
+      setFarmNameDraft(data.settings.farmName || 'MS Farms');
+      setBuffRateDraft(String(data.settings.rates.buffalo));
+      setCowRateDraft(String(data.settings.rates.cow));
       if (initialTab === 'audit') onMarkAuditSeen?.();
     }
+    // Sync drafts only when modal opens or tab switches
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open, initialTab, onMarkAuditSeen]);
 
   if (!open) return null;
@@ -112,14 +120,18 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
   const engStats = ENGINE_STATS[s.voiceEngine];
 
   const handleExportBackup = () => {
+    const slug = (s.farmName || 'ms-farms')
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, '-')
+      .replace(/^-|-$/g, '') || 'ms-farms';
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `ms-farms-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.download = `${slug}-backup-${new Date().toISOString().slice(0, 10)}.json`;
     a.click();
     URL.revokeObjectURL(url);
-    onShowToast('Downloaded MS Farms JSON backup ✓');
+    onShowToast(`Downloaded ${s.farmName || 'MS Farms'} JSON backup ✓`);
   };
 
   const handleImportFile = (file: File) => {
@@ -368,8 +380,19 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                 <div className="rounded-xl p-2.5" style={{ background: 'var(--canvas)' }}>
                   <div className="text-[10px] font-bold uppercase text-[var(--ink-faint)]">Farm Name</div>
                   <input
-                    value={s.farmName || 'MS Farms'}
-                    onChange={(e) => onUpdateSettings({ farmName: e.target.value })}
+                    value={farmNameDraft}
+                    maxLength={80}
+                    placeholder="MS Farms"
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setFarmNameDraft(val);
+                      if (val.trim()) onUpdateSettings({ farmName: val });
+                    }}
+                    onBlur={() => {
+                      const clean = farmNameDraft.trim() || 'MS Farms';
+                      setFarmNameDraft(clean);
+                      onUpdateSettings({ farmName: clean });
+                    }}
                     className="w-full mt-0.5 text-xs font-bold bg-transparent outline-none text-[var(--ink)]"
                   />
                 </div>
@@ -521,22 +544,48 @@ export const SettingsAuditSheet: React.FC<SettingsAuditSheetProps> = ({
                   <div className="rounded-xl p-2.5" style={{ background: 'var(--buffalo-wash)' }}>
                     <div className="text-[11px] font-semibold text-[var(--buffalo)]">Buffalo (₹/L)</div>
                     <input
-                      type="number"
-                      value={s.rates.buffalo}
-                      onChange={(e) =>
-                        onUpdateSettings({ rates: { ...s.rates, buffalo: Math.max(10, Number(e.target.value) || 80) } })
-                      }
+                      type="text"
+                      inputMode="decimal"
+                      value={buffRateDraft}
+                      placeholder="80"
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^0-9.]/g, '');
+                        setBuffRateDraft(raw);
+                        const parsed = parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 10000) {
+                          onUpdateSettings({ rates: { ...s.rates, buffalo: parsed } });
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = parseFloat(buffRateDraft);
+                        const safe = Number.isFinite(parsed) && parsed > 0 ? Math.min(10000, parsed) : s.rates.buffalo || 80;
+                        setBuffRateDraft(String(safe));
+                        onUpdateSettings({ rates: { ...s.rates, buffalo: safe } });
+                      }}
                       className="w-full mt-0.5 font-serif-display text-lg font-bold bg-transparent outline-none tabular"
                     />
                   </div>
                   <div className="rounded-xl p-2.5" style={{ background: 'var(--cow-wash)' }}>
                     <div className="text-[11px] font-semibold text-[var(--gold-deep)]">Cow (₹/L)</div>
                     <input
-                      type="number"
-                      value={s.rates.cow}
-                      onChange={(e) =>
-                        onUpdateSettings({ rates: { ...s.rates, cow: Math.max(10, Number(e.target.value) || 60) } })
-                      }
+                      type="text"
+                      inputMode="decimal"
+                      value={cowRateDraft}
+                      placeholder="60"
+                      onChange={(e) => {
+                        const raw = e.target.value.replace(/[^0-9.]/g, '');
+                        setCowRateDraft(raw);
+                        const parsed = parseFloat(raw);
+                        if (Number.isFinite(parsed) && parsed > 0 && parsed <= 10000) {
+                          onUpdateSettings({ rates: { ...s.rates, cow: parsed } });
+                        }
+                      }}
+                      onBlur={() => {
+                        const parsed = parseFloat(cowRateDraft);
+                        const safe = Number.isFinite(parsed) && parsed > 0 ? Math.min(10000, parsed) : s.rates.cow || 60;
+                        setCowRateDraft(String(safe));
+                        onUpdateSettings({ rates: { ...s.rates, cow: safe } });
+                      }}
                       className="w-full mt-0.5 font-serif-display text-lg font-bold bg-transparent outline-none tabular"
                     />
                   </div>

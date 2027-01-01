@@ -59,13 +59,14 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const stats = getSessionStats(data, activeDate, activeSession, 'all');
   const yld = getSessionMilkYield(data, activeDate, activeSession);
   const balance = getBalanceSummary(data, activeDate, activeDate, activeSession);
-  const urgentBatches = getGroupedReminderBatches(data, 'all').filter(
+  const urgentBatches = getGroupedReminderBatches(data, 'all', activeDate).filter(
     (b) => b.status === 'overdue' || b.status === 'due'
   );
   const overdueCount = urgentBatches
     .filter((b) => b.status === 'overdue')
     .reduce((s, b) => s + b.items.length, 0);
   const savedCount = (data.savedSheets || []).length;
+  const isAlreadyClosed = Boolean(data.closedSessions[activeDate]?.[activeSession]);
 
   const sessTitle = activeSession === 'morning' ? 'Morning' : 'Evening';
   const nextSessLabel = activeSession === 'morning' ? 'Evening Session' : 'Tomorrow Morning';
@@ -442,10 +443,10 @@ export const TodayView: React.FC<TodayViewProps> = ({
       <section data-tour="today-close-session" className="pt-1 space-y-2.5">
         <div className="flex items-baseline justify-between px-1">
           <span className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)]">
-            Finish {sessTitle}
+            {isAlreadyClosed ? `${sessTitle} Already Saved · Re-Save` : `Finish ${sessTitle}`}
           </span>
           <span className="text-[12px] text-[var(--ink-soft)]">
-            Saves sheet → {nextSessLabel}
+            {isAlreadyClosed ? 'Updates existing sheet' : `Saves sheet → ${nextSessLabel}`}
           </span>
         </div>
 

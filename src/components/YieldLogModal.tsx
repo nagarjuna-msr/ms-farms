@@ -29,7 +29,9 @@ export const YieldLogModal: React.FC<YieldLogModalProps> = ({
       setBuffVal(String(y.buffalo));
       setCowVal(String(y.cow));
     }
-  }, [open, data, activeDate, activeSession]);
+    // Only reset draft inputs when opening or changing date/session — not on background cloud sync
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [open, activeDate, activeSession]);
 
   const total = +((parseFloat(buffVal) || 0) + (parseFloat(cowVal) || 0)).toFixed(1);
 
@@ -69,9 +71,8 @@ export const YieldLogModal: React.FC<YieldLogModalProps> = ({
               <input
                 type="number"
                 inputMode="decimal"
-                step="0.5"
+                step="any"
                 min="0"
-                autoFocus
                 value={buffVal}
                 onChange={(e) => setBuffVal(e.target.value)}
                 className="w-full font-serif-display text-[26px] font-semibold tabular bg-transparent outline-none"
@@ -91,7 +92,7 @@ export const YieldLogModal: React.FC<YieldLogModalProps> = ({
               <input
                 type="number"
                 inputMode="decimal"
-                step="0.5"
+                step="any"
                 min="0"
                 value={cowVal}
                 onChange={(e) => setCowVal(e.target.value)}

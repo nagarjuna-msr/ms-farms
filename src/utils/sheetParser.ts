@@ -268,14 +268,14 @@ function detectCustomerHeaders(cells: string[]): CustomerColMap | null {
     if (map.sno === undefined && /^(s\s*no|sno|sl|sl\s*no|no|sr|sr\s*no|#)$/.test(h)) {
       map.sno = idx;
       matched++;
-    } else if (map.name === undefined && /(^name$|customer|client|member|party|home)/.test(h)) {
-      map.name = idx;
-      matched++;
     } else if (
       map.phone === undefined &&
       /(phone|mobile|whatsapp|contact|tel|cell|\bph\b|\bmob\b|ph\s*no|mob\s*no|wa\s*no)/.test(h)
     ) {
       map.phone = idx;
+      matched++;
+    } else if (map.name === undefined && /(^name$|customer|client|member|party|home)/.test(h)) {
+      map.name = idx;
       matched++;
     } else if (map.milkType === undefined && /(milk\s*type|milktype|^milk$|^type$|buffalo|cow|b\/c|category)/.test(h)) {
       map.milkType = idx;
@@ -565,11 +565,14 @@ export function mergeCustomersBatch(
 
     if (matchIdx >= 0) {
       matchedExistingIndices.add(matchIdx);
+      const prevCust = updatedExisting[matchIdx];
       updatedExisting[matchIdx] = {
-        ...updatedExisting[matchIdx],
+        ...prevCust,
         ...item,
-        phone: cleanP || updatedExisting[matchIdx].phone,
-        active: true
+        phone: cleanP || prevCust.phone,
+        lane: item.lane && item.lane !== 'Main Road' ? item.lane : prevCust.lane || item.lane,
+        customRate: item.customRate !== undefined ? item.customRate : prevCust.customRate,
+        active: prevCust.active
       };
       updated++;
     } else {

@@ -9,7 +9,9 @@ import {
   Eye,
   MessageCircle,
   Minus,
-  Plus
+  Plus,
+  RotateCcw,
+  Trash2
 } from 'lucide-react';
 import type {
   ExpenseCategory,
@@ -18,7 +20,7 @@ import type {
   SavedSessionSheet,
   SessionType
 } from '../types';
-import { currentMonthISO } from '../data/seed';
+import { currentMonthISO, todayISO } from '../data/seed';
 import {
   buildWhatsAppBillText,
   buildWhatsAppUrl,
@@ -48,6 +50,7 @@ interface MoneyViewProps {
   onRecordPayment: (customerId: string, month: string, amount: number, method?: 'Cash' | 'UPI' | 'Other') => void;
   onClearMonthPayments: (customerId: string, month: string) => void;
   onMarkBillSent: (customerId: string, month: string) => void;
+  onDeleteSavedSheet: (sheetId: string, jumpToEdit?: boolean) => void;
   onShowToast: (msg: string) => void;
 }
 
@@ -67,6 +70,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   onRecordPayment,
   onClearMonthPayments,
   onMarkBillSent,
+  onDeleteSavedSheet,
   onShowToast
 }) => {
   const [subTab, setSubTab] = useState<MoneySubTab>(initialSubTab || 'balance');
@@ -87,7 +91,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
   const [entryNote, setEntryNote] = useState('');
 
   // Bills state (accordion expanded ID + modals)
-  const [monthISO, setMonthISO] = useState(currentMonthISO());
+  const [monthISO, setMonthISO] = useState(() => activeDate.slice(0, 7) || currentMonthISO());
   const [billFilter, setBillFilter] = useState<'all' | 'pending' | 'sent' | 'unpaid'>('all');
   const [expandedBillId, setExpandedBillId] = useState<string | null>(null);
   const [previewCustId, setPreviewCustId] = useState<string | null>(null);
@@ -98,6 +102,18 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
 
   // Sheets state
   const [viewingSheet, setViewingSheet] = useState<SavedSessionSheet | null>(null);
+  const [confirmDeleteSheetId, setConfirmDeleteSheetId] = useState<string | null>(null);
+
+  // Keep month selector synced when user switches activeDate to a different month
+  useEffect(() => {
+    const nextMonth = activeDate.slice(0, 7);
+    if (nextMonth && /^\d{4}-\d{2}$/.test(nextMonth)) {
+      setMonthISO(nextMonth);
+    }
+  }, [activeDate]);
+
+  const farmName = (data.settings.farmName || 'MS Farms').trim();
+  const farmSlug = farmName.replace(/[^a-zA-Z0-9]+/g, '_').replace(/^_|_$/g, '') || 'MS_Farms';
 
   const balance = useMemo(
     () => getBalanceSummary(data, dateFilter, activeDate, activeSession),
@@ -183,7 +199,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
         `"${exp.date}","EXPENSE","${formatExpenseCategory(exp.category)}","${exp.note.replace(/"/g, '')}",${exp.amount}`
       );
     }
-    downloadCsvFile(`MS_Farms_Balance_${dateFilter}.csv`, lines.join('\n'));
+    downloadCsvFile(`${farmSlug}_Balance_${dateFilter}.csv`, lines.join('\n'));
     onShowToast('Balance CSV downloaded');
   };
 
@@ -229,10 +245,10 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
       'Date,Session,Customer,Phone,MilkType,Qty_L,Status,Amount_INR',
       ...sh.rows.map(
         (r) =>
-          `"${sh.date}","${sh.session}","${r.name}","${r.phone}","${r.milkType}",${r.qty},"${r.off ? 'OFF' : 'DELIVERED'}",${r.amount}`
+          `"${sh.date}","${sh.session}","${r.name.replace(/"/g, '')}","${(r.phone || '').replace(/"/g, '')}","${r.milkType}",${r.qty},"${r.off ? 'OFF' : 'DELIVERED'}",${r.amount}`
       )
     ];
-    downloadCsvFile(`MS_Farms_${sh.date}_${sh.session}.csv`, lines.join('\n'));
+    downloadCsvFile(`${farmSlug}_${sh.date}_${sh.session}.csv`, lines.join('\n'));
     onShowToast('Session sheet CSV downloaded');
   };
 
@@ -283,7 +299,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                   border: dateFilter === activeDate ? '1px solid var(--ink)' : '1px solid var(--hairline)'
                 }}
               >
-                Today
+                {activeDate === todayISO() ? 'Today' : formatDateShort(activeDate)}
               </button>
               <input
                 type="date"
@@ -591,18 +607,19 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                         </button>
                         <button
                           type="button"
+                          disabled={!isPaid && bill.balanceDue <= 0}
                           onClick={() =>
                             isPaid
                               ? onClearMonthPayments(customer.id, monthISO)
                               : onRecordPayment(customer.id, monthISO, bill.balanceDue, 'UPI')
                           }
-                          className="h-10 px-4 rounded-[10px] text-[13px] font-semibold press"
+                          className="h-10 px-4 rounded-[10px] text-[13px] font-semibold press disabled:opacity-45"
                           style={{
                             background: isPaid ? 'var(--gold-wash)' : 'var(--canvas-deep)',
                             color: isPaid ? 'var(--gold-deep)' : 'var(--ink)'
                           }}
                         >
-                          {isPaid ? 'Paid ✓' : 'Mark Paid'}
+                          {isPaid ? 'Paid ✓' : bill.balanceDue <= 0 ? '₹0 Bill' : 'Mark Paid'}
                         </button>
                       </div>
                     </div>
@@ -625,54 +642,117 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
             </div>
           ) : (
             <div className="space-y-2.5">
-              {savedSheets.map((sh) => (
-                <div key={sh.id} className="s-card p-4 space-y-3">
-                  <div className="flex items-start justify-between gap-2">
-                    <div>
-                      <span
-                        className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold mb-1"
-                        style={{
-                          background: sh.session === 'morning' ? 'var(--gold-wash)' : 'var(--buffalo-wash)',
-                          color: sh.session === 'morning' ? 'var(--gold-deep)' : 'var(--buffalo)'
-                        }}
+              {savedSheets.map((sh) => {
+                const confirming = confirmDeleteSheetId === sh.id;
+                return (
+                  <div key={sh.id} className="s-card p-4 space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div>
+                        <span
+                          className="inline-block px-2.5 py-0.5 rounded-full text-[11px] font-semibold mb-1"
+                          style={{
+                            background: sh.session === 'morning' ? 'var(--gold-wash)' : 'var(--buffalo-wash)',
+                            color: sh.session === 'morning' ? 'var(--gold-deep)' : 'var(--buffalo)'
+                          }}
+                        >
+                          {sh.session === 'morning' ? 'Morning' : 'Evening'}
+                        </span>
+                        <div className="text-[15px] font-semibold text-[var(--ink)]">
+                          {formatDateShort(sh.date)}
+                        </div>
+                        <div className="text-[12px] text-[var(--ink-faint)]">Saved {sh.closedAt}</div>
+                      </div>
+                      <div className="flex items-start gap-2">
+                        <div className="text-right tabular">
+                          <div className="font-serif-display text-[19px] font-semibold text-[var(--emerald)]">
+                            {formatINR(sh.salesAmount)}
+                          </div>
+                          <div className="text-[12px] text-[var(--ink-soft)]">
+                            {+(sh.deliveredBuff + sh.deliveredCow).toFixed(1)} L delivered
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => setConfirmDeleteSheetId(confirming ? null : sh.id)}
+                          className="w-8 h-8 rounded-full flex items-center justify-center shrink-0 press"
+                          style={{
+                            background: confirming ? 'var(--clay)' : 'var(--clay-wash)',
+                            color: confirming ? '#FFFDF9' : 'var(--clay)'
+                          }}
+                          title="Delete saved sheet"
+                          aria-label={`Delete ${formatDateShort(sh.date)} ${sh.session} sheet`}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {confirming ? (
+                      <div
+                        className="rounded-[12px] p-3 space-y-2.5 anim-in"
+                        style={{ background: 'var(--clay-wash)', border: '1px solid rgba(180,68,46,0.22)' }}
                       >
-                        {sh.session === 'morning' ? 'Morning' : 'Evening'}
-                      </span>
-                      <div className="text-[15px] font-semibold text-[var(--ink)]">
-                        {formatDateShort(sh.date)}
+                        <div className="text-[12px] font-semibold text-[var(--clay)]">
+                          Delete this saved sheet? Session will unlock so you can edit &amp; re-save.
+                        </div>
+                        <div className="grid grid-cols-3 gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteSheetId(null);
+                              onDeleteSavedSheet(sh.id, true);
+                            }}
+                            className="h-9 rounded-[9px] text-[11.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1 press"
+                            style={{ background: 'var(--emerald)' }}
+                          >
+                            <RotateCcw className="w-3 h-3" />
+                            Delete &amp; Edit
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeleteSheetId(null);
+                              onDeleteSavedSheet(sh.id, false);
+                            }}
+                            className="h-9 rounded-[9px] text-[11.5px] font-semibold text-[#FFFDF9] press"
+                            style={{ background: 'var(--clay)' }}
+                          >
+                            Delete Only
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteSheetId(null)}
+                            className="h-9 rounded-[9px] text-[11.5px] font-semibold press"
+                            style={{ background: 'var(--porcelain)', color: 'var(--ink)' }}
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       </div>
-                      <div className="text-[12px] text-[var(--ink-faint)]">Saved {sh.closedAt}</div>
-                    </div>
-                    <div className="text-right tabular">
-                      <div className="font-serif-display text-[19px] font-semibold text-[var(--emerald)]">
-                        {formatINR(sh.salesAmount)}
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => setViewingSheet(sh)}
+                          className="h-9 rounded-[10px] text-[13px] font-semibold press"
+                          style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                        >
+                          View Full Sheet
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDownloadSheetCsv(sh)}
+                          className="h-9 rounded-[10px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                          style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                        >
+                          <Download className="w-3.5 h-3.5" />
+                          Download CSV
+                        </button>
                       </div>
-                      <div className="text-[12px] text-[var(--ink-soft)]">
-                        {+(sh.deliveredBuff + sh.deliveredCow).toFixed(1)} L delivered
-                      </div>
-                    </div>
+                    )}
                   </div>
-                  <div className="grid grid-cols-2 gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setViewingSheet(sh)}
-                      className="h-9 rounded-[10px] text-[13px] font-semibold press"
-                      style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
-                    >
-                      View Full Sheet
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDownloadSheetCsv(sh)}
-                      className="h-9 rounded-[10px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
-                      style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download CSV
-                    </button>
-                  </div>
-                </div>
-              ))}
+                );
+              })}
             </div>
           )}
         </div>
@@ -685,7 +765,7 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
         open={ledgerModal !== 'none'}
         onClose={() => setLedgerModal('none')}
         title={ledgerModal === 'expense' ? 'Add Expense' : 'Add Extra Income'}
-        subtitle="Saved instantly to MS Farms Balance"
+        subtitle={`Saved instantly to ${farmName} Balance`}
         footer={
           <button
             type="submit"
@@ -701,7 +781,10 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
-              onClick={() => openLedgerModal('expense')}
+              onClick={() => {
+                setLedgerModal('expense');
+                if (!EXPENSE_CATS.includes(entryCat as ExpenseCategory)) setEntryCat('Feed');
+              }}
               className="h-10 rounded-[12px] text-[13px] font-semibold press"
               style={{
                 background: ledgerModal === 'expense' ? 'var(--clay)' : 'var(--porcelain)',
@@ -713,7 +796,10 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
             </button>
             <button
               type="button"
-              onClick={() => openLedgerModal('income')}
+              onClick={() => {
+                setLedgerModal('income');
+                if (!INCOME_CATS.includes(entryCat as IncomeCategory)) setEntryCat('Ghee / Curd');
+              }}
               className="h-10 rounded-[12px] text-[13px] font-semibold press"
               style={{
                 background: ledgerModal === 'income' ? 'var(--emerald)' : 'var(--porcelain)',
@@ -756,7 +842,8 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
             <input
               required
               type="number"
-              inputMode="numeric"
+              inputMode="decimal"
+              step="any"
               min="1"
               value={entryAmt}
               onChange={(e) => setEntryAmt(e.target.value)}
@@ -895,8 +982,13 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
                     +91 {currentQueueItem.customer.phone} · {currentQueueItem.bill.totalLiters} L
                   </div>
                 </div>
-                <div className="font-serif-display text-[20px] font-semibold tabular text-[var(--emerald)] shrink-0">
-                  {formatINR(currentQueueItem.bill.balanceDue || currentQueueItem.bill.totalAmount)}
+                <div className="text-right shrink-0">
+                  <div className="font-serif-display text-[20px] font-semibold tabular text-[var(--emerald)]">
+                    {formatINR(currentQueueItem.bill.balanceDue)}
+                  </div>
+                  {currentQueueItem.bill.balanceDue === 0 && currentQueueItem.bill.totalAmount > 0 && (
+                    <span className="text-[10px] font-bold uppercase text-[var(--gold-deep)]">Paid ✓</span>
+                  )}
                 </div>
               </div>
 
@@ -927,15 +1019,45 @@ export const MoneyView: React.FC<MoneyViewProps> = ({
         subtitle={viewingSheet ? `Saved ${viewingSheet.closedAt}` : ''}
         footer={
           viewingSheet && (
-            <button
-              type="button"
-              onClick={() => handleDownloadSheetCsv(viewingSheet)}
-              className="w-full h-11 rounded-[12px] text-[14px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
-              style={{ background: 'var(--emerald)' }}
-            >
-              <Download className="w-4 h-4" />
-              Download Sheet CSV
-            </button>
+            <div className="space-y-2">
+              <button
+                type="button"
+                onClick={() => handleDownloadSheetCsv(viewingSheet)}
+                className="w-full h-11 rounded-[12px] text-[14px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+                style={{ background: 'var(--emerald)' }}
+              >
+                <Download className="w-4 h-4" />
+                Download Sheet CSV
+              </button>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = viewingSheet.id;
+                    setViewingSheet(null);
+                    onDeleteSavedSheet(id, true);
+                  }}
+                  className="h-10 rounded-[11px] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                  style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                  Delete &amp; Re-Edit
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = viewingSheet.id;
+                    setViewingSheet(null);
+                    onDeleteSavedSheet(id, false);
+                  }}
+                  className="h-10 rounded-[11px] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+                  style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                >
+                  <Trash2 className="w-3.5 h-3.5" />
+                  Delete Sheet
+                </button>
+              </div>
+            </div>
           )
         }
       >
