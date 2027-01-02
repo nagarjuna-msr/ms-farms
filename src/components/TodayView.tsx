@@ -15,7 +15,7 @@ import {
   formatDateShort,
   formatINR,
   getBalanceSummary,
-  getGroupedReminderBatches,
+  getHomeHerdAlerts,
   getSessionMilkYield,
   getSessionStats
 } from '../utils/farmMath';
@@ -59,12 +59,7 @@ export const TodayView: React.FC<TodayViewProps> = ({
   const stats = getSessionStats(data, activeDate, activeSession, 'all');
   const yld = getSessionMilkYield(data, activeDate, activeSession);
   const balance = getBalanceSummary(data, activeDate, activeDate, activeSession);
-  const urgentBatches = getGroupedReminderBatches(data, 'all', activeDate).filter(
-    (b) => b.status === 'overdue' || b.status === 'due'
-  );
-  const overdueCount = urgentBatches
-    .filter((b) => b.status === 'overdue')
-    .reduce((s, b) => s + b.items.length, 0);
+  const herdAlerts = getHomeHerdAlerts(data, activeDate);
   const savedCount = (data.savedSheets || []).length;
   const isAlreadyClosed = Boolean(data.closedSessions[activeDate]?.[activeSession]);
 
@@ -321,37 +316,88 @@ export const TodayView: React.FC<TodayViewProps> = ({
         </button>
       </section>
 
-      {/* Subtle Health Alert Strip (only if due/overdue) */}
-      {urgentBatches.length > 0 && (
-        <button
-          onClick={() => onNavigateTab('herd', 'cattle')}
-          className={`w-full px-4 py-3 flex items-center justify-between gap-3 text-left press ${
-            overdueCount > 0 ? 's-tint-clay' : 's-tint-gold'
-          }`}
-        >
-          <div className="flex items-center gap-3 min-w-0">
-            <span
-              className="w-9 h-9 rounded-full flex items-center justify-center shrink-0 text-[#FFFDF9]"
-              style={{ background: overdueCount > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
-            >
-              <BellRing className="w-4 h-4" />
-            </span>
-            <div className="min-w-0">
-              <div
-                className="text-[14px] font-semibold truncate"
-                style={{ color: overdueCount > 0 ? 'var(--clay)' : 'var(--gold-deep)' }}
+      {/* Unified Home Herd & Calving Alerts Card (Deworming, Vac, 60d PD, 7m Dry-Off & 10d Delivery!) */}
+      {herdAlerts.length > 0 && (
+        <section className="s-card overflow-hidden">
+          <div className="px-4 py-3 flex items-center justify-between gap-2 border-b border-[var(--hairline)]">
+            <div className="flex items-center gap-2 min-w-0">
+              <span
+                className="w-7 h-7 rounded-full flex items-center justify-center shrink-0 text-[#FFFDF9]"
+                style={{
+                  background: herdAlerts.some((a) => a.tone === 'clay') ? 'var(--clay)' : 'var(--gold-deep)'
+                }}
               >
-                {overdueCount > 0
-                  ? `${overdueCount} Deworming Overdue`
-                  : `${urgentBatches[0].protocol} Due Soon`}
-              </div>
-              <div className="text-[12px] text-[var(--ink-soft)] truncate">
-                Tap to reschedule or mark done
-              </div>
+                <BellRing className="w-3.5 h-3.5" />
+              </span>
+              <span className="text-[13.5px] font-semibold text-[var(--ink)] truncate">
+                Herd &amp; Calving Alerts
+              </span>
+              <span
+                className="px-2 py-0.5 rounded-full text-[11px] font-bold tabular"
+                style={{
+                  background: herdAlerts.some((a) => a.tone === 'clay') ? 'var(--clay-wash)' : 'var(--gold-wash)',
+                  color: herdAlerts.some((a) => a.tone === 'clay') ? 'var(--clay)' : 'var(--gold-deep)'
+                }}
+              >
+                {herdAlerts.length}
+              </span>
             </div>
+            <button
+              type="button"
+              onClick={() => onNavigateTab('herd', herdAlerts[0].targetSubTab)}
+              className="text-[12px] font-semibold text-[var(--emerald)] shrink-0 press"
+            >
+              View all →
+            </button>
           </div>
-          <ChevronRight className="w-4 h-4 shrink-0 text-[var(--ink-faint)]" />
-        </button>
+
+          <div className="divide-y divide-[var(--hairline)]">
+            {herdAlerts.slice(0, 3).map((alert) => (
+              <button
+                key={alert.id}
+                type="button"
+                onClick={() => onNavigateTab('herd', alert.targetSubTab)}
+                className="w-full px-4 py-2.5 flex items-center justify-between gap-2.5 text-left hover:bg-[var(--canvas)]/60 press"
+              >
+                <div className="flex items-start gap-2.5 min-w-0 flex-1">
+                  <span
+                    className="w-2 h-2 rounded-full shrink-0 mt-1.5"
+                    style={{
+                      background: alert.tone === 'clay' ? 'var(--clay)' : 'var(--gold-deep)'
+                    }}
+                  />
+                  <div className="min-w-0">
+                    <div className="text-[13px] font-semibold text-[var(--ink)] truncate">{alert.title}</div>
+                    <div className="text-[11.5px] text-[var(--ink-soft)] truncate">{alert.subtitle}</div>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <span
+                    className="px-2 py-0.5 rounded-full text-[10.5px] font-semibold"
+                    style={{
+                      background: alert.tone === 'clay' ? 'var(--clay-wash)' : 'var(--gold-wash)',
+                      color: alert.tone === 'clay' ? 'var(--clay)' : 'var(--gold-deep)'
+                    }}
+                  >
+                    {alert.badge}
+                  </span>
+                  <ChevronRight className="w-3.5 h-3.5 text-[var(--ink-faint)]" />
+                </div>
+              </button>
+            ))}
+          </div>
+
+          {herdAlerts.length > 3 && (
+            <button
+              type="button"
+              onClick={() => onNavigateTab('herd', 'cattle')}
+              className="w-full py-2 text-center text-[12px] font-semibold text-[var(--emerald)] border-t border-[var(--hairline)] press"
+              style={{ background: 'var(--canvas)' }}
+            >
+              +{herdAlerts.length - 3} more reminder{herdAlerts.length - 3 > 1 ? 's' : ''} in Herd →
+            </button>
+          )}
+        </section>
       )}
 
       {/* Expandable Delivery Changes (only when exceptions exist) */}

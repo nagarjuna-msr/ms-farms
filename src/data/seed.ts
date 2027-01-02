@@ -352,23 +352,24 @@ function buildSeedHerd(baseDate: string): Animal[] {
     push('Buffalo', n, shedId, i % 3 === 0 ? 'Murrah' : 'Graded Murrah', y, undefined, undefined, dewormLast, fmdOffset, calving);
     const added = list[list.length - 1];
     if (num === 19) {
-      const aiDate = addDaysISO(baseDate, -284);
+      const aiDate = addDaysISO(baseDate, -292);
       added.breeding = {
         aiDate,
         pdStatus: 'near_calving',
-        expectedCalvingDate: addDaysISO(baseDate, 16),
-        notes: 'Murrah Bull Semen · Keep Calcium Gel ready'
+        expectedCalvingDate: addDaysISO(baseDate, 8),
+        dryOffDoneDate: addDaysISO(baseDate, -80),
+        notes: 'Murrah Bull Semen · Delivery within 10d — Keep Calcium Gel & Exapar ready'
       };
     } else if (num === 1) {
-      const aiDate = addMonthsISO(baseDate, -8);
+      const aiDate = addDaysISO(baseDate, -206);
       added.breeding = {
         aiDate,
         pdStatus: 'pregnant',
         expectedCalvingDate: addMonthsISO(aiDate, 10),
-        notes: 'PD Confirmed by Dr. Rao'
+        notes: 'PD Confirmed · 7 months complete — Stop milking (Dry-Off) now'
       };
     } else if (num === 5) {
-      const aiDate = addDaysISO(baseDate, -52);
+      const aiDate = addDaysISO(baseDate, -54);
       added.breeding = {
         aiDate,
         pdStatus: 'waiting_pd',

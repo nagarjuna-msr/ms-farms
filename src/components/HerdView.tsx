@@ -78,7 +78,12 @@ interface HerdViewProps {
   ) => void;
   onUpdateAnimal: (id: string, patch: Partial<Animal>) => void;
   onDeleteAnimal: (id: string) => void;
-  onUpdateBreeding: (animalId: string, breeding: AnimalBreeding | null, statusLabel?: string) => void;
+  onUpdateBreeding: (
+    animalId: string,
+    breeding: AnimalBreeding | null,
+    statusLabel?: string,
+    opts?: { setZeroYield?: boolean }
+  ) => void;
   onUpdateAlertLeadDays: (days: number) => void;
   onAddMedicine: (med: Omit<Medicine, 'id' | 'updatedAt'>) => void;
   onUpdateMedicine: (id: string, patch: Partial<Medicine>) => void;
@@ -157,26 +162,49 @@ const ADULT_DEWORM_CARDS = [
   }
 ];
 
-const CALVING_STEPS = [
+const MOTHER_CARE_STEPS = [
   {
-    stage: '24h Before – 48h After Calving',
-    detail: 'Give Oral Calcium Gel (40–50g Ca/dose) + Exapar 100 ml/day for 2–3 days. Provide soft green fodder and lukewarm water.'
+    stage: 'Month 2 (60 Days Post-AI) — PD Check',
+    detail: 'Confirm pregnancy (PD) with vet. Avoid Albomar (Albendazole) during pregnancy — use pregnancy-safe Fentas (Fenbendazole) only.'
   },
   {
-    stage: 'Day 3 – Day 15',
-    detail: 'Start Liquid Calcium 100 ml/day + Brotone Liver Tonic 40–50 ml/day + Mineral Mixture 50g/day.'
+    stage: 'Month 7 — Stop Milking (Dry-Off Period)',
+    detail: 'Gradually stop milking 2–3 months before delivery so the udder recovers & builds rich colostrum. Continue 50–100g Mineral Mixture daily.'
   },
   {
-    stage: 'Day 15 – Day 45',
-    detail: 'Mineral Mixture 100–200g/day (Adult), 50g (Growing Calf), 20–25g (Young Calf). Vitamin AD3EH as vet advised.'
+    stage: '10 Days Before Delivery (Pre-Calving Prep)',
+    detail: 'Move mother to a clean, dry shed with soft bedding. Stock Oral Calcium Gel (40–50g), Exapar, and keep vet number ready. Give soft green fodder + pregnancy-safe Fentas.'
   },
   {
-    stage: 'Day 45 – Day 90 (AI Window)',
-    detail: 'Watch for heat signs and perform AI within 12–18 hours of standing heat. Continue daily mineral mixture.'
+    stage: 'Delivery Day – 10 Days After (Post-Calving)',
+    detail: 'Give Oral Calcium Gel + Exapar 100 ml/day (2–3 days) + lukewarm jaggery/ajwain water. Start Liquid Calcium 100 ml/day & Brotone Liver Tonic 40–50 ml/day.'
   },
   {
-    stage: '60 – 90 Days Post-AI (PD Check)',
-    detail: 'Confirm pregnancy (PD) with vet. Avoid Albendazole during the first 3 months of pregnancy — use Fenbendazole only.'
+    stage: 'Day 45 – Day 90 (Next Heat & AI Window)',
+    detail: 'Continue Mineral Mixture 100–200g/day + Vitamin AD3EH. Watch for standing heat signs and perform Semen / AI within 12–18 hours.'
+  }
+];
+
+const CALF_CARE_STEPS = [
+  {
+    stage: 'Birth Hour 1–2 — Golden Colostrum (జున్ను పాలు)',
+    detail: 'Clean nose & mouth immediately. Dip navel cord in Tincture Iodine. Feed warm Colostrum (10% of body weight) within 1–2 hours for lifelong immunity!'
+  },
+  {
+    stage: 'Day 10 – Day 14 — First Deworming',
+    detail: 'Give first gentle oral dewormer (Fentas / Pyrantel, 1 ml per 4 kg body weight) early morning on an empty stomach. Repeat monthly until 6 months.'
+  },
+  {
+    stage: 'Month 1 – Month 3 — Milk & Calf Starter',
+    detail: 'Feed 10% body weight milk daily (split Morning/Evening). Introduce clean calf starter pellets & tender green grass from Week 3 with fresh water.'
+  },
+  {
+    stage: 'Month 4 – Month 6 — Core Vaccinations',
+    detail: 'Schedule FMD Vaccine (4 months + booster), HS + BQ (before monsoon), and Brucellosis (female calves 4–8 months, one-time vet shot).'
+  },
+  {
+    stage: 'Month 6 – 1 Year — Growth & Mineral Mix',
+    detail: 'Deworm every 2–3 months (rotate Fentas / Ivermectin SC for ticks). Give 25–50g Mineral Mixture daily + balanced fodder for healthy weight gain.'
   }
 ];
 
@@ -210,6 +238,8 @@ export const HerdView: React.FC<HerdViewProps> = ({
   }, [initialSubTab, onSubTabHandled]);
 
   const [filter, setFilter] = useState<'all' | 'alerts' | 'pregnant' | 'adult' | 'calf'>('all');
+  const [cattleSearch, setCattleSearch] = useState('');
+  const [careGuideTab, setCareGuideTab] = useState<'mother' | 'calf'>('mother');
 
   // Add / Edit Animal modal
   const [addOpen, setAddOpen] = useState(false);
@@ -290,14 +320,18 @@ export const HerdView: React.FC<HerdViewProps> = ({
 
   const activeCalvingList = useMemo(() => {
     return data.herd
-      .map((animal) => ({ animal, breeding: getBreedingSummary(animal, refDate) }))
+      .map((animal) => ({ animal, breeding: getBreedingSummary(animal, refDate, leadDays) }))
       .filter((x) => x.breeding.active)
       .sort((a, b) => {
+        const rank = (s: typeof a.breeding.alertStage) =>
+          s === 'pre_delivery' ? 0 : s === 'dry_off' ? 1 : s === 'pd_due' ? 2 : 3;
+        const rDiff = rank(a.breeding.alertStage) - rank(b.breeding.alertStage);
+        if (rDiff !== 0) return rDiff;
         const aDays = a.breeding.effectiveStatus === 'waiting_pd' ? (a.breeding.daysToPdCheck ?? 999) : (a.breeding.daysToCalving ?? 999);
         const bDays = b.breeding.effectiveStatus === 'waiting_pd' ? (b.breeding.daysToPdCheck ?? 999) : (b.breeding.daysToCalving ?? 999);
         return aDays - bDays;
       });
-  }, [data.herd, refDate]);
+  }, [data.herd, refDate, leadDays]);
 
   const adultAnimals = useMemo(
     () => data.herd.filter((a) => !isCalfOn(a, refDate)),
@@ -305,21 +339,28 @@ export const HerdView: React.FC<HerdViewProps> = ({
   );
 
   const filteredCattle = useMemo(() => {
+    const q = cattleSearch.trim().toLowerCase();
     return data.herd
       .map((a) => ({
         animal: a,
         vac: getAnimalVaccineStatus(a, refDate, leadDays),
-        breeding: getBreedingSummary(a, refDate)
+        breeding: getBreedingSummary(a, refDate, leadDays)
       }))
       .filter(({ animal, vac, breeding }) => {
-        if (filter === 'alerts') return vac.status === 'overdue' || vac.status === 'due' || breeding.isPdDue;
-        if (filter === 'pregnant') return breeding.active;
-        if (filter === 'calf') return isCalfOn(animal, refDate);
-        if (filter === 'adult') return !isCalfOn(animal, refDate);
+        if (filter === 'alerts' && !(vac.status === 'overdue' || vac.status === 'due' || breeding.isUrgentAlert)) {
+          return false;
+        }
+        if (filter === 'pregnant' && !breeding.active) return false;
+        if (filter === 'calf' && !isCalfOn(animal, refDate)) return false;
+        if (filter === 'adult' && isCalfOn(animal, refDate)) return false;
+        if (q) {
+          const hay = `${animal.name} ${animal.tag} ${animal.breed} ${animal.motherTag || ''} ${animal.type}`.toLowerCase();
+          if (!hay.includes(q)) return false;
+        }
         return true;
       })
       .sort((a, b) => a.vac.daysDiff - b.vac.daysDiff);
-  }, [data.herd, filter, refDate, leadDays]);
+  }, [data.herd, filter, cattleSearch, refDate, leadDays]);
 
   const filteredMedicines = useMemo(() => {
     const q = medSearch.trim().toLowerCase();
@@ -703,6 +744,23 @@ export const HerdView: React.FC<HerdViewProps> = ({
               <Bell className="w-3.5 h-3.5 text-[var(--gold-deep)]" />
               <span>{leadDays}d</span>
             </button>
+          </div>
+
+          {/* Quick Cattle / Calf Search Pill */}
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ink-faint)]" />
+            <input
+              type="text"
+              value={cattleSearch}
+              onChange={(e) => setCattleSearch(e.target.value)}
+              placeholder="Search buffalo, cow, calf name or tag..."
+              className="w-full h-10 pl-10 pr-4 rounded-full text-[13.5px] outline-none"
+              style={{
+                background: 'var(--porcelain)',
+                border: '1px solid var(--hairline)',
+                color: 'var(--ink)'
+              }}
+            />
           </div>
 
           {filter !== 'all' && (
@@ -1156,16 +1214,26 @@ export const HerdView: React.FC<HerdViewProps> = ({
                 const stageIdx =
                   breeding.effectiveStatus === 'waiting_pd'
                     ? 0
-                    : breeding.effectiveStatus === 'pregnant'
-                      ? 1
-                      : 2;
+                    : breeding.isPreDeliveryDue
+                      ? 2
+                      : b.dryOffDoneDate
+                        ? 1
+                        : breeding.isDryOffDue
+                          ? 1
+                          : 0.5;
+                const isUrgentTone =
+                  breeding.alertStage === 'pre_delivery' ||
+                  (breeding.alertStage === 'dry_off' && (breeding.daysToDryOff ?? 1) <= 0);
                 const vetMsg = [
                   `*${data.settings.farmName || 'MS Farms'} — Vet / Calving Update*`,
                   `Animal: *${a.name} (${a.tag})* · ${a.type} (${a.breed})`,
                   `Semen / AI Date: ${formatDateShort(b.aiDate)}`,
                   `Status: ${breeding.badgeLabel}`,
+                  breeding.dryOffDate ? `7m Dry-Off Date: ${formatDateShort(breeding.dryOffDate)}${b.dryOffDoneDate ? ' (Done ✓)' : ''}` : null,
                   `Expected Calving: ${formatDateShort(b.expectedCalvingDate)}`
-                ].join('\n');
+                ]
+                  .filter(Boolean)
+                  .join('\n');
 
                 return (
                   <div
@@ -1173,9 +1241,9 @@ export const HerdView: React.FC<HerdViewProps> = ({
                     className="s-card p-4 space-y-3"
                     style={{
                       borderLeft: `3.5px solid ${
-                        breeding.effectiveStatus === 'near_calving'
+                        isUrgentTone
                           ? 'var(--clay)'
-                          : breeding.effectiveStatus === 'waiting_pd'
+                          : breeding.isUrgentAlert
                             ? 'var(--gold)'
                             : 'var(--emerald)'
                       }`
@@ -1203,18 +1271,16 @@ export const HerdView: React.FC<HerdViewProps> = ({
                         <span
                           className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
                           style={{
-                            background:
-                              breeding.effectiveStatus === 'near_calving'
-                                ? 'var(--clay-wash)'
-                                : breeding.effectiveStatus === 'waiting_pd'
-                                  ? 'var(--gold-wash)'
-                                  : 'var(--emerald-wash)',
-                            color:
-                              breeding.effectiveStatus === 'near_calving'
-                                ? 'var(--clay)'
-                                : breeding.effectiveStatus === 'waiting_pd'
-                                  ? 'var(--gold-deep)'
-                                  : 'var(--emerald)'
+                            background: isUrgentTone
+                              ? 'var(--clay-wash)'
+                              : breeding.isUrgentAlert
+                                ? 'var(--gold-wash)'
+                                : 'var(--emerald-wash)',
+                            color: isUrgentTone
+                              ? 'var(--clay)'
+                              : breeding.isUrgentAlert
+                                ? 'var(--gold-deep)'
+                                : 'var(--emerald)'
                           }}
                         >
                           {breeding.badgeLabel}
@@ -1233,34 +1299,52 @@ export const HerdView: React.FC<HerdViewProps> = ({
                       </div>
                     </div>
 
-                    {/* 3-Stage Progress Bar (Waiting PD -> Pregnant -> Near Calving) */}
-                    <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-semibold">
-                      {['1. PD Check', '2. Pregnant', '3. Calving'].map((lbl, idx) => (
-                        <div key={lbl} className="space-y-1">
+                    {/* 4-Milestone Dairy Lifecycle Bar: PD (60d) -> Dry-Off (7m) -> Pre-Del (-10d) -> Calving */}
+                    <div className="grid grid-cols-4 gap-1.5 text-[10px] font-semibold">
+                      {[
+                        { lbl: '1. PD 60d', done: breeding.effectiveStatus !== 'waiting_pd', active: breeding.effectiveStatus === 'waiting_pd' },
+                        { lbl: '2. Dry 7m', done: Boolean(b.dryOffDoneDate) || breeding.isPreDeliveryDue, active: breeding.isDryOffDue },
+                        { lbl: '3. -10d Prep', done: false, active: breeding.isPreDeliveryDue },
+                        { lbl: '4. Delivery', done: false, active: false }
+                      ].map((step) => (
+                        <div key={step.lbl} className="space-y-1">
                           <div
                             className="h-1.5 rounded-full"
                             style={{
-                              background:
-                                idx <= stageIdx
-                                  ? stageIdx === 2
+                              background: step.done
+                                ? 'var(--emerald)'
+                                : step.active
+                                  ? step.lbl.includes('-10d')
                                     ? 'var(--clay)'
-                                    : stageIdx === 0
-                                      ? 'var(--gold)'
-                                      : 'var(--emerald)'
+                                    : 'var(--gold)'
                                   : 'var(--canvas-deep)'
                             }}
                           />
                           <div
                             className="truncate"
-                            style={{ color: idx <= stageIdx ? 'var(--ink)' : 'var(--ink-faint)' }}
+                            style={{ color: step.done || step.active ? 'var(--ink)' : 'var(--ink-faint)' }}
                           >
-                            {lbl}
+                            {step.lbl}
                           </div>
                         </div>
                       ))}
                     </div>
 
-                    {b.notes && (
+                    {/* Contextual Alert Callout Banner (7m Dry-Off OR 10-Day Pre-Delivery!) */}
+                    {breeding.isDryOffDue && (
+                      <div className="s-tint-gold px-3 py-2 text-[12px] text-[var(--gold-deep)] font-medium">
+                        <strong>Stop Milking Reminder (7 Months):</strong> Gradually dry off by{' '}
+                        <strong>{formatDateShort(breeding.dryOffDate!)}</strong> so mother rebuilds strength &amp;
+                        colostrum.
+                      </div>
+                    )}
+                    {breeding.isPreDeliveryDue && (
+                      <div className="s-tint-clay px-3 py-2 text-[12px] text-[var(--clay)] font-medium">
+                        <strong>10-Day Pre-Delivery Watch:</strong> Keep Oral Calcium Gel, Exapar, lukewarm water &amp;
+                        clean dry bedding ready.
+                      </div>
+                    )}
+                    {!breeding.isDryOffDue && !breeding.isPreDeliveryDue && b.notes && (
                       <div
                         className="text-[11.5px] px-3 py-1.5 rounded-[10px] text-[var(--ink-soft)]"
                         style={{ background: 'var(--canvas)' }}
@@ -1296,6 +1380,33 @@ export const HerdView: React.FC<HerdViewProps> = ({
                           Repeat / Edit AI
                         </button>
                       </div>
+                    ) : breeding.isDryOffDue ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateBreeding(
+                              a.id,
+                              { ...b, dryOffDoneDate: refDate },
+                              `Marked Dry ✓ ${a.name} milking stopped for delivery rest`,
+                              { setZeroYield: true }
+                            )
+                          }
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1 press"
+                          style={{ background: 'var(--gold-deep)' }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          Mark Dry (Stop Milk)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openQuickLog(a, 'ai')}
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                          style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                        >
+                          Edit AI / Date
+                        </button>
+                      </div>
                     ) : (
                       <div className="grid grid-cols-2 gap-2">
                         <button
@@ -1313,7 +1424,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
                             });
                           }}
                           className="h-9 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
-                          style={{ background: 'var(--emerald)' }}
+                          style={{ background: stageIdx >= 2 ? 'var(--clay)' : 'var(--emerald)' }}
                         >
                           <Baby className="w-3.5 h-3.5" />
                           Delivered · + Calf
@@ -1334,7 +1445,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
             </div>
           )}
 
-          {/* Collapsible 5-Stage Calving Care Protocol */}
+          {/* Collapsible Complete Care Guide (2-Pill: Mother Pregnancy->Delivery | Newborn Calf Day 1->1 Yr) */}
           <div className="s-card overflow-hidden">
             <button
               type="button"
@@ -1343,10 +1454,10 @@ export const HerdView: React.FC<HerdViewProps> = ({
             >
               <div>
                 <div className="text-[13.5px] font-semibold text-[var(--ink)]">
-                  Calving-to-AI Care Guide (5 Stages)
+                  Mother &amp; Calf Care Guide (Pregnancy → 1 Year)
                 </div>
                 <div className="text-[11.5px] text-[var(--ink-soft)]">
-                  Calcium gel, liver tonic, mineral mix &amp; 60-day PD checklist
+                  7m dry-off, 10d pre/post delivery care &amp; newborn calf routine
                 </div>
               </div>
               <ChevronDown
@@ -1356,21 +1467,53 @@ export const HerdView: React.FC<HerdViewProps> = ({
             </button>
 
             {(careGuideOpen || activeCalvingList.length === 0) && (
-              <div className="px-4 pb-4 space-y-2.5 border-t border-[var(--hairline)] pt-3">
-                {CALVING_STEPS.map((st, idx) => (
-                  <div key={st.stage} className="flex gap-3 items-start">
-                    <span
-                      className="w-6 h-6 rounded-full flex items-center justify-center text-[12px] font-semibold shrink-0 mt-0.5"
-                      style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-                    >
-                      {idx + 1}
-                    </span>
-                    <div className="space-y-0.5">
-                      <div className="text-[13px] font-semibold text-[var(--ink)]">{st.stage}</div>
-                      <p className="text-[12px] text-[var(--ink-soft)] leading-relaxed">{st.detail}</p>
+              <div className="px-4 pb-4 space-y-3 border-t border-[var(--hairline)] pt-3">
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCareGuideTab('mother')}
+                    className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                    style={{
+                      background: careGuideTab === 'mother' ? 'var(--emerald)' : 'var(--canvas)',
+                      color: careGuideTab === 'mother' ? '#FFFDF9' : 'var(--ink-soft)',
+                      border: careGuideTab === 'mother' ? '1px solid var(--emerald)' : '1px solid var(--hairline)'
+                    }}
+                  >
+                    Mother (Preg → Delivery)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCareGuideTab('calf')}
+                    className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                    style={{
+                      background: careGuideTab === 'calf' ? 'var(--ink)' : 'var(--canvas)',
+                      color: careGuideTab === 'calf' ? '#FFFDF9' : 'var(--ink-soft)',
+                      border: careGuideTab === 'calf' ? '1px solid var(--ink)' : '1px solid var(--hairline)'
+                    }}
+                  >
+                    Calf (Day 1 → 1 Year)
+                  </button>
+                </div>
+
+                <div className="space-y-2.5">
+                  {(careGuideTab === 'mother' ? MOTHER_CARE_STEPS : CALF_CARE_STEPS).map((st, idx) => (
+                    <div key={st.stage} className="flex gap-3 items-start">
+                      <span
+                        className="w-6 h-6 rounded-full flex items-center justify-center text-[12px] font-semibold shrink-0 mt-0.5"
+                        style={{
+                          background: careGuideTab === 'mother' ? 'var(--emerald-wash)' : 'var(--gold-wash)',
+                          color: careGuideTab === 'mother' ? 'var(--emerald)' : 'var(--gold-deep)'
+                        }}
+                      >
+                        {idx + 1}
+                      </span>
+                      <div className="space-y-0.5">
+                        <div className="text-[13px] font-semibold text-[var(--ink)]">{st.stage}</div>
+                        <p className="text-[12px] text-[var(--ink-soft)] leading-relaxed">{st.detail}</p>
+                      </div>
                     </div>
-                  </div>
-                ))}
+                  ))}
+                </div>
               </div>
             )}
           </div>

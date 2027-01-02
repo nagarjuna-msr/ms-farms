@@ -10,7 +10,7 @@ import type {
   ShedFilter,
   ShedId
 } from '../types';
-import { todayISO } from '../data/seed';
+import { addDaysISO, todayISO } from '../data/seed';
 
 export function formatINR(amount: number): string {
   const sign = amount < 0 ? '-' : '';
@@ -108,13 +108,22 @@ export function getExpectedCalvingDate(aiDate: string, animalType: Animal['type'
   return addMonthsISO(aiDate, getGestationMonths(animalType));
 }
 
-export function getBreedingSummary(animal: Animal, refDate = todayISO()): {
+export type BreedingAlertStage = 'none' | 'pd_due' | 'dry_off' | 'pre_delivery';
+
+export function getBreedingSummary(animal: Animal, refDate = todayISO(), leadDays = 14): {
   active: boolean;
   effectiveStatus: 'waiting_pd' | 'pregnant' | 'near_calving' | 'delivered' | 'none';
+  alertStage: BreedingAlertStage;
+  isUrgentAlert: boolean;
   daysToCalving: number | null;
   pdCheckDueDate: string | null;
   daysToPdCheck: number | null;
+  dryOffDate: string | null;
+  daysToDryOff: number | null;
+  preDeliveryDate: string | null;
   isPdDue: boolean;
+  isDryOffDue: boolean;
+  isPreDeliveryDue: boolean;
   badgeLabel: string;
 } {
   const b = animal.breeding;
@@ -122,38 +131,64 @@ export function getBreedingSummary(animal: Animal, refDate = todayISO()): {
     return {
       active: false,
       effectiveStatus: 'none',
+      alertStage: 'none',
+      isUrgentAlert: false,
       daysToCalving: null,
       pdCheckDueDate: null,
       daysToPdCheck: null,
+      dryOffDate: null,
+      daysToDryOff: null,
+      preDeliveryDate: null,
       isPdDue: false,
+      isDryOffDue: false,
+      isPreDeliveryDue: false,
       badgeLabel: ''
     };
   }
   const pdCheckDueDate = addMonthsISO(b.aiDate, 2); // ~60 days post-AI PD check
+  const dryOffDate = addMonthsISO(b.aiDate, 7); // 7-month Stop Milking / Dry-Off milestone
+  const preDeliveryDate = addDaysISO(b.expectedCalvingDate, -10); // 10-day pre-delivery prep alert
   const daysToPdCheck = daysDiffISO(refDate, pdCheckDueDate);
+  const daysToDryOff = daysDiffISO(refDate, dryOffDate);
   const daysToCalving = daysDiffISO(refDate, b.expectedCalvingDate);
 
+  // 1. Delivered -> inactive
   if (b.pdStatus === 'delivered') {
     return {
       active: false,
       effectiveStatus: 'delivered',
+      alertStage: 'none',
+      isUrgentAlert: false,
       daysToCalving: 0,
       pdCheckDueDate,
       daysToPdCheck,
+      dryOffDate,
+      daysToDryOff,
+      preDeliveryDate,
       isPdDue: false,
+      isDryOffDue: false,
+      isPreDeliveryDue: false,
       badgeLabel: 'Delivered'
     };
   }
 
+  // 2. Waiting PD -> only emits 60-day PD Check alert (blocks Dry-Off & Pre-Delivery until PD confirmed)
   if (b.pdStatus === 'waiting_pd') {
-    const isPdDue = daysToPdCheck <= 14;
+    const isPdDue = daysToPdCheck <= leadDays;
     return {
       active: true,
       effectiveStatus: 'waiting_pd',
+      alertStage: isPdDue ? 'pd_due' : 'none',
+      isUrgentAlert: isPdDue,
       daysToCalving,
       pdCheckDueDate,
       daysToPdCheck,
+      dryOffDate,
+      daysToDryOff,
+      preDeliveryDate,
       isPdDue,
+      isDryOffDue: false,
+      isPreDeliveryDue: false,
       badgeLabel:
         daysToPdCheck < 0
           ? `PD Overdue · ${Math.abs(daysToPdCheck)}d`
@@ -163,26 +198,163 @@ export function getBreedingSummary(animal: Animal, refDate = todayISO()): {
     };
   }
 
-  const effectiveStatus =
-    b.pdStatus === 'near_calving' || daysToCalving <= 21 ? 'near_calving' : 'pregnant';
-  const badgeLabel =
-    daysToCalving < 0
-      ? `Calving Due · ${Math.abs(daysToCalving)}d`
-      : daysToCalving === 0
-        ? 'Calving Today'
-        : daysToCalving <= 30
-          ? `Calving in ${daysToCalving}d`
-          : `Pregnant · ${Math.max(1, Math.round(daysToCalving / 30))}m left`;
+  // 3. 10-day Pre-Delivery alert (highest priority once confirmed pregnant!)
+  if (b.pdStatus === 'near_calving' || daysToCalving <= 10) {
+    return {
+      active: true,
+      effectiveStatus: 'near_calving',
+      alertStage: 'pre_delivery',
+      isUrgentAlert: true,
+      daysToCalving,
+      pdCheckDueDate,
+      daysToPdCheck,
+      dryOffDate,
+      daysToDryOff,
+      preDeliveryDate,
+      isPdDue: false,
+      isDryOffDue: false,
+      isPreDeliveryDue: true,
+      badgeLabel:
+        daysToCalving < 0
+          ? `Delivery Overdue · ${Math.abs(daysToCalving)}d`
+          : daysToCalving === 0
+            ? 'Delivery Today!'
+            : `Delivery in ${daysToCalving}d`
+    };
+  }
+
+  // 4. 7-Month Stop Milking / Dry-Off reminder (clears as soon as dryOffDoneDate is logged!)
+  if (!b.dryOffDoneDate && daysToDryOff <= leadDays) {
+    return {
+      active: true,
+      effectiveStatus: 'pregnant',
+      alertStage: 'dry_off',
+      isUrgentAlert: true,
+      daysToCalving,
+      pdCheckDueDate,
+      daysToPdCheck,
+      dryOffDate,
+      daysToDryOff,
+      preDeliveryDate,
+      isPdDue: false,
+      isDryOffDue: true,
+      isPreDeliveryDue: false,
+      badgeLabel:
+        daysToDryOff <= 0
+          ? 'Stop Milking · 7m Due'
+          : `Stop Milking in ${daysToDryOff}d`
+    };
+  }
+
+  // 5. Healthy pregnant / dry period tracking toward EDD
+  const badgeLabel = b.dryOffDoneDate
+    ? daysToCalving <= 30
+      ? `Dry · ${daysToCalving}d to Delivery`
+      : `Dry Period · ${Math.max(1, Math.round(daysToCalving / 30))}m left`
+    : daysToCalving <= 30
+      ? `Calving in ${daysToCalving}d`
+      : `Pregnant · ${Math.max(1, Math.round(daysToCalving / 30))}m left`;
 
   return {
     active: true,
-    effectiveStatus,
+    effectiveStatus: 'pregnant',
+    alertStage: 'none',
+    isUrgentAlert: false,
     daysToCalving,
     pdCheckDueDate,
     daysToPdCheck,
+    dryOffDate,
+    daysToDryOff,
+    preDeliveryDate,
     isPdDue: false,
+    isDryOffDue: false,
+    isPreDeliveryDue: false,
     badgeLabel
   };
+}
+
+export interface HomeHerdAlert {
+  id: string;
+  title: string;
+  subtitle: string;
+  badge: string;
+  tone: 'clay' | 'gold' | 'emerald';
+  priority: number; // 0 = critical/overdue, 1 = due soon
+  daysDiff: number;
+  targetSubTab: 'cattle' | 'calving';
+}
+
+export function getHomeHerdAlerts(data: FarmData, refDate = todayISO()): HomeHerdAlert[] {
+  const leadDays = data.settings.alertLeadDays ?? 14;
+  const alerts: HomeHerdAlert[] = [];
+
+  // 1. Breeding & Calving alerts (Pre-Delivery 10d -> Dry-Off 7m -> 60d PD Check)
+  for (const a of data.herd) {
+    const b = getBreedingSummary(a, refDate, leadDays);
+    if (!b.isUrgentAlert) continue;
+
+    if (b.alertStage === 'pre_delivery') {
+      const d = b.daysToCalving ?? 0;
+      alerts.push({
+        id: `breed-predel-${a.id}`,
+        title: `${a.name} (${a.tag}) · Delivery Watch`,
+        subtitle: `Expected ${formatDateShort(a.breeding!.expectedCalvingDate)} · Keep Calcium Gel & Exapar ready`,
+        badge: b.badgeLabel,
+        tone: 'clay',
+        priority: 0,
+        daysDiff: d,
+        targetSubTab: 'calving'
+      });
+    } else if (b.alertStage === 'dry_off') {
+      const d = b.daysToDryOff ?? 0;
+      alerts.push({
+        id: `breed-dry-${a.id}`,
+        title: `${a.name} (${a.tag}) · Stop Milking (7m)`,
+        subtitle: `Dry-off due ${formatDateShort(b.dryOffDate!)} · Give 2–3 months rest before calving`,
+        badge: b.badgeLabel,
+        tone: d <= 0 ? 'clay' : 'gold',
+        priority: d <= 0 ? 0 : 1,
+        daysDiff: d,
+        targetSubTab: 'calving'
+      });
+    } else if (b.alertStage === 'pd_due') {
+      const d = b.daysToPdCheck ?? 0;
+      alerts.push({
+        id: `breed-pd-${a.id}`,
+        title: `${a.name} (${a.tag}) · 60-Day PD Check`,
+        subtitle: `AI done ${formatDateShort(a.breeding!.aiDate)} · Confirm pregnancy with vet`,
+        badge: b.badgeLabel,
+        tone: d < 0 ? 'clay' : 'gold',
+        priority: d < 0 ? 0 : 1,
+        daysDiff: d,
+        targetSubTab: 'calving'
+      });
+    }
+  }
+
+  // 2. Deworming & Vaccination batches due / overdue
+  const batches = getGroupedReminderBatches(data, 'all', refDate).filter(
+    (x) => x.status === 'overdue' || x.status === 'due'
+  );
+  for (const batch of batches) {
+    alerts.push({
+      id: `batch-${batch.key}`,
+      title: `${batch.protocol} · ${batch.items.length} ${batch.items.length === 1 ? 'animal' : 'animals'}`,
+      subtitle: `${batch.adultsCount ? `${batch.adultsCount} adult` : ''}${batch.adultsCount && batch.calvesCount ? ' · ' : ''}${batch.calvesCount ? `${batch.calvesCount} calf` : ''} · Due ${formatDateShort(batch.dueDate)}`,
+      badge:
+        batch.daysDiff < 0
+          ? `Overdue · ${Math.abs(batch.daysDiff)}d`
+          : batch.daysDiff === 0
+            ? 'Due Today'
+            : `In ${batch.daysDiff}d`,
+      tone: batch.status === 'overdue' ? 'clay' : 'gold',
+      priority: batch.status === 'overdue' ? 0 : 1,
+      daysDiff: batch.daysDiff,
+      targetSubTab: 'cattle'
+    });
+  }
+
+  return alerts.sort((a, b) => a.priority - b.priority || a.daysDiff - b.daysDiff);
 }
 
 export function daysDiffISO(fromISO: string, toISO: string): number {
@@ -636,13 +808,23 @@ export function getHerdVaccineSummary(
   let overdue = 0;
   let due = 0;
   let activePregnant = 0;
+  let breedingAlerts = 0;
   for (const a of herd) {
     const s = getAnimalVaccineStatus(a, refDate, leadDays).status;
     if (s === 'overdue') overdue++;
     else if (s === 'due') due++;
-    if (getBreedingSummary(a, refDate).active) activePregnant++;
+    const b = getBreedingSummary(a, refDate, leadDays);
+    if (b.active) activePregnant++;
+    if (b.isUrgentAlert) breedingAlerts++;
   }
-  return { totalCattle: herd.length, overdue, due, alertTotal: overdue + due, activePregnant };
+  return {
+    totalCattle: herd.length,
+    overdue,
+    due,
+    breedingAlerts,
+    alertTotal: overdue + due + breedingAlerts,
+    activePregnant
+  };
 }
 
 export function formatMonthShortLabel(monthISO: string): string {

@@ -1052,7 +1052,12 @@ export function useFarmStore() {
   );
 
   const updateAnimalBreeding = useCallback(
-    (animalId: string, breeding: Animal['breeding'] | null, statusLabel?: string) => {
+    (
+      animalId: string,
+      breeding: Animal['breeding'] | null,
+      statusLabel?: string,
+      opts?: { setZeroYield?: boolean }
+    ) => {
       const target = data.herd.find((a) => a.id === animalId);
       if (!target) return;
       const prevSnap: Animal = {
@@ -1068,9 +1073,11 @@ export function useFarmStore() {
             ? 'Freshly Calved'
             : breeding.pdStatus === 'near_calving'
               ? `Near Calving · ${breeding.expectedCalvingDate}`
-              : breeding.pdStatus === 'pregnant'
-                ? `Pregnant · Due ${breeding.expectedCalvingDate}`
-                : `AI Done · PD Pending`;
+              : breeding.dryOffDoneDate
+                ? `Dry Period · Due ${breeding.expectedCalvingDate}`
+                : breeding.pdStatus === 'pregnant'
+                  ? `Pregnant · Due ${breeding.expectedCalvingDate}`
+                  : `AI Done · PD Pending`;
 
       mutateWithAudit(
         (prev) => ({
@@ -1078,7 +1085,11 @@ export function useFarmStore() {
             ...prev,
             herd: prev.herd.map((a) => {
               if (a.id !== animalId) return a;
-              const copy = { ...a, calvingStatus: nextCalvingStatus };
+              const copy: Animal = {
+                ...a,
+                calvingStatus: nextCalvingStatus,
+                dailyYieldL: opts?.setZeroYield ? 0 : a.dailyYieldL
+              };
               if (breeding == null) delete copy.breeding;
               else copy.breeding = breeding;
               return copy;

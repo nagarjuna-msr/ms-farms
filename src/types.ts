@@ -52,6 +52,7 @@ export interface AnimalBreeding {
   aiDate: string;              // YYYY-MM-DD when Semen / AI was done
   pdStatus: BreedingPdStatus;  // waiting_pd -> pregnant -> near_calving -> delivered
   expectedCalvingDate: string; // YYYY-MM-DD (+10m Buffalo, +9m Cow, editable)
+  dryOffDoneDate?: string;     // YYYY-MM-DD when milking stopped (7m dry-off)
   deliveredDate?: string;      // YYYY-MM-DD when calf was delivered
   notes?: string;
 }

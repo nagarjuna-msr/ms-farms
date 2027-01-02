@@ -392,25 +392,64 @@ check('v10 regression guards: Milk Rate input never clamps onChange to 10; Voice
   assert.equal(merged.nextCustomers[0].active, false, 'Must not silently un-pause paused customers');
 });
 
-check('v11 Herd Breeding & Calving invariants: Buffalo +10m / Cow +9m gestation, 60d PD check, near_calving <=21d & reminderEnabled', () => {
+check('v11/v12 Herd 4-Milestone invariants: Buffalo +10m / Cow +9m, 60d PD, 7m Dry-Off, 10d Pre-Delivery & Home Alerts', () => {
   assert.equal(mod.getExpectedCalvingDate('2026-04-12', 'Buffalo'), '2027-02-12', 'Buffalo gestation = +10 months');
   assert.equal(mod.getExpectedCalvingDate('2026-04-12', 'Cow'), '2027-01-12', 'Cow gestation = +9 months');
 
-  const baseAnimal = mod.createSeedFarmData().herd[0];
-  const near = mod.getBreedingSummary(
-    { ...baseAnimal, breeding: { aiDate: '2026-03-15', pdStatus: 'pregnant', expectedCalvingDate: '2027-01-15' } },
-    '2027-01-02'
-  );
-  assert.equal(near.effectiveStatus, 'near_calving', 'Within 21 days must auto-flag near_calving');
-  assert.equal(near.daysToCalving, 13);
+  const seed = mod.createSeedFarmData();
+  const baseAnimal = seed.herd[0];
 
+  // 10-day Pre-Delivery alert
+  const near = mod.getBreedingSummary(
+    { ...baseAnimal, breeding: { aiDate: '2026-03-10', pdStatus: 'pregnant', expectedCalvingDate: '2027-01-10' } },
+    '2027-01-02',
+    14
+  );
+  assert.equal(near.effectiveStatus, 'near_calving', 'Within 10 days must auto-flag near_calving');
+  assert.equal(near.alertStage, 'pre_delivery');
+  assert.equal(near.daysToCalving, 8);
+
+  // 7-month Stop Milking (Dry-Off) alert -> clears cleanly once dryOffDoneDate is logged
+  const dryDue = mod.getBreedingSummary(
+    { ...baseAnimal, breeding: { aiDate: '2026-06-10', pdStatus: 'pregnant', expectedCalvingDate: '2027-04-10' } },
+    '2027-01-02',
+    14
+  );
+  assert.equal(dryDue.alertStage, 'dry_off', 'At ~7 months pregnant, must emit dry_off alert');
+  assert.equal(dryDue.isDryOffDue, true);
+
+  const dryDone = mod.getBreedingSummary(
+    {
+      ...baseAnimal,
+      breeding: {
+        aiDate: '2026-06-10',
+        pdStatus: 'pregnant',
+        expectedCalvingDate: '2027-04-10',
+        dryOffDoneDate: '2027-01-02'
+      }
+    },
+    '2027-01-02',
+    14
+  );
+  assert.equal(dryDone.alertStage, 'none', 'Once dryOffDoneDate is set, dry_off alert must clear cleanly');
+
+  // 60-day PD Check alert
   const pdWaiting = mod.getBreedingSummary(
     { ...baseAnimal, breeding: { aiDate: '2026-11-10', pdStatus: 'waiting_pd', expectedCalvingDate: '2027-09-10' } },
-    '2027-01-02'
+    '2027-01-02',
+    14
   );
   assert.equal(pdWaiting.effectiveStatus, 'waiting_pd');
+  assert.equal(pdWaiting.alertStage, 'pd_due');
   assert.equal(pdWaiting.isPdDue, true, '53 days post-AI should flag 60d PD Check Due');
 
+  // Home Dashboard alerts aggregate pre-delivery + dry-off + PD + deworming
+  const homeAlerts = mod.getHomeHerdAlerts(seed, mod.todayISO());
+  assert(homeAlerts.some((a) => a.id.startsWith('breed-predel-')), 'Home alerts must include 10d Pre-Delivery');
+  assert(homeAlerts.some((a) => a.id.startsWith('breed-dry-')), 'Home alerts must include 7m Stop Milking Dry-Off');
+  assert(homeAlerts.some((a) => a.id.startsWith('breed-pd-')), 'Home alerts must include 60d PD Check');
+
+  // Silenced reminder check
   const silenced = mod.getAnimalVaccineStatus(
     { ...baseAnimal, schedules: baseAnimal.schedules.map((s) => ({ ...s, reminderEnabled: false })) },
     '2027-01-02',

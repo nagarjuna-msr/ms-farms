@@ -539,10 +539,12 @@ service cloud.firestore {
     function isValidAnimalBreeding(b) {
       return b is map &&
         b.keys().hasAll(['aiDate', 'pdStatus', 'expectedCalvingDate']) &&
-        b.keys().hasOnly(['aiDate', 'pdStatus', 'expectedCalvingDate', 'deliveredDate', 'notes']) &&
+        b.keys().hasOnly(['aiDate', 'pdStatus', 'expectedCalvingDate', 'dryOffDoneDate', 'deliveredDate', 'notes']) &&
         b.aiDate is string && b.aiDate.size() <= 20 &&
         b.pdStatus is string && b.pdStatus in ['waiting_pd', 'pregnant', 'near_calving', 'delivered'] &&
         b.expectedCalvingDate is string && b.expectedCalvingDate.size() <= 20 &&
+        (!('dryOffDoneDate' in b) || b.dryOffDoneDate == null ||
+          (b.dryOffDoneDate is string && b.dryOffDoneDate.size() <= 20)) &&
         (!('deliveredDate' in b) || b.deliveredDate == null ||
           (b.deliveredDate is string && b.deliveredDate.size() <= 20)) &&
         (!('notes' in b) || b.notes == null ||
