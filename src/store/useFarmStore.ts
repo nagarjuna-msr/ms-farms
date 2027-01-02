@@ -750,6 +750,7 @@ export function useFarmStore() {
       adultIntervalMonths: number;
       calfIntervalMonths: number;
       medicineId?: string;
+      reminderEnabled?: boolean;
       notes?: string;
     }) => {
       if (params.animalIds.length === 0) return;
@@ -799,6 +800,7 @@ export function useFarmStore() {
                 adultIntervalMonths: params.adultIntervalMonths,
                 calfIntervalMonths: params.calfIntervalMonths,
                 medicineId: params.medicineId ?? cur.medicineId,
+                reminderEnabled: params.reminderEnabled ?? cur.reminderEnabled ?? true,
                 history: [historyItem, ...cur.history]
               };
             } else {
@@ -810,6 +812,7 @@ export function useFarmStore() {
                 adultIntervalMonths: params.adultIntervalMonths,
                 calfIntervalMonths: params.calfIntervalMonths,
                 medicineId: params.medicineId,
+                reminderEnabled: params.reminderEnabled ?? true,
                 history: [historyItem]
               });
             }
@@ -855,6 +858,7 @@ export function useFarmStore() {
       nextDueDate: string;
       intervalMonths: number;
       medicineId?: string;
+      reminderEnabled?: boolean;
     }) => {
       const target = data.herd.find((a) => a.id === params.animalId);
       if (!target) return;
@@ -880,7 +884,8 @@ export function useFarmStore() {
                 nextDueDate: params.nextDueDate,
                 adultIntervalMonths: calf ? cur.adultIntervalMonths : params.intervalMonths,
                 calfIntervalMonths: calf ? params.intervalMonths : cur.calfIntervalMonths,
-                medicineId: params.medicineId || undefined
+                medicineId: params.medicineId || undefined,
+                reminderEnabled: params.reminderEnabled ?? cur.reminderEnabled ?? true
               };
             } else {
               nextSchedules.push({
@@ -890,6 +895,7 @@ export function useFarmStore() {
                 adultIntervalMonths: calf ? 3 : params.intervalMonths,
                 calfIntervalMonths: calf ? params.intervalMonths : 1,
                 medicineId: params.medicineId || undefined,
+                reminderEnabled: params.reminderEnabled ?? true,
                 history: []
               });
             }
@@ -927,13 +933,19 @@ export function useFarmStore() {
       logBatchSchedule({
         animalIds: [animalId],
         protocol: proto,
-        doneDate: todayISO(),
+        doneDate: activeDate,
         adultIntervalMonths: existing?.adultIntervalMonths ?? (isDeworm ? 3 : 6),
         calfIntervalMonths: existing?.calfIntervalMonths ?? (isDeworm ? 1 : 6),
-        medicineId: existing?.medicineId ?? (isDeworm ? 'med-deworm' : undefined)
+        medicineId:
+          existing?.medicineId ??
+          (isDeworm
+            ? animal.breeding && animal.breeding.pdStatus !== 'delivered'
+              ? 'med-fentas'
+              : 'med-deworm'
+            : undefined)
       });
     },
-    [data.herd, logBatchSchedule]
+    [activeDate, data.herd, logBatchSchedule]
   );
 
   const addAnimal = useCallback(
@@ -979,6 +991,113 @@ export function useFarmStore() {
       return newAnimal;
     },
     [showToast]
+  );
+
+  const updateAnimal = useCallback(
+    (id: string, patch: Partial<Animal>) => {
+      const target = data.herd.find((a) => a.id === id);
+      if (!target) return;
+      const prevSnap: Animal = {
+        ...target,
+        vaccinations: [...target.vaccinations],
+        schedules: (target.schedules || []).map((s) => ({ ...s, history: [...s.history] })),
+        breeding: target.breeding ? { ...target.breeding } : undefined
+      };
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            herd: prev.herd.map((a) => (a.id === id ? syncAnimalEarliestVaccine({ ...a, ...patch }) : a))
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Herd',
+            shedContext: 'all',
+            utterance: `Updated ${target.tag} (${target.name})`,
+            summary: `Updated ${patch.tag || target.tag} (${patch.name || target.name})`,
+            diff: 'Animal profile updated',
+            snapshot: { animalPrev: [prevSnap] }
+          }
+        }),
+        `Updated ${patch.name || target.name} ✓`
+      );
+    },
+    [data.herd, mutateWithAudit]
+  );
+
+  const deleteAnimal = useCallback(
+    (id: string) => {
+      const target = data.herd.find((a) => a.id === id);
+      if (!target) return;
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            herd: prev.herd.filter((a) => a.id !== id)
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Herd',
+            shedContext: 'all',
+            utterance: `Removed ${target.tag} (${target.name})`,
+            summary: `Removed ${target.tag} (${target.name})`,
+            diff: 'Removed from herd',
+            snapshot: { animalsRemoved: [target] }
+          }
+        }),
+        `Removed ${target.name}`
+      );
+    },
+    [data.herd, mutateWithAudit]
+  );
+
+  const updateAnimalBreeding = useCallback(
+    (animalId: string, breeding: Animal['breeding'] | null, statusLabel?: string) => {
+      const target = data.herd.find((a) => a.id === animalId);
+      if (!target) return;
+      const prevSnap: Animal = {
+        ...target,
+        vaccinations: [...target.vaccinations],
+        schedules: (target.schedules || []).map((s) => ({ ...s, history: [...s.history] })),
+        breeding: target.breeding ? { ...target.breeding } : undefined
+      };
+      const nextCalvingStatus =
+        breeding == null
+          ? 'Open / Milking'
+          : breeding.pdStatus === 'delivered'
+            ? 'Freshly Calved'
+            : breeding.pdStatus === 'near_calving'
+              ? `Near Calving · ${breeding.expectedCalvingDate}`
+              : breeding.pdStatus === 'pregnant'
+                ? `Pregnant · Due ${breeding.expectedCalvingDate}`
+                : `AI Done · PD Pending`;
+
+      mutateWithAudit(
+        (prev) => ({
+          next: {
+            ...prev,
+            herd: prev.herd.map((a) => {
+              if (a.id !== animalId) return a;
+              const copy = { ...a, calvingStatus: nextCalvingStatus };
+              if (breeding == null) delete copy.breeding;
+              else copy.breeding = breeding;
+              return copy;
+            })
+          },
+          entry: {
+            source: 'manual',
+            engineUsed: 'Calving Watch',
+            shedContext: 'all',
+            utterance: statusLabel || `Updated AI / Breeding for ${target.name}`,
+            summary: `${target.tag} (${target.name}): ${statusLabel || nextCalvingStatus}`,
+            diff: nextCalvingStatus,
+            snapshot: { animalPrev: [prevSnap] }
+          }
+        }),
+        statusLabel || `${target.name}: ${nextCalvingStatus}`
+      );
+    },
+    [data.herd, mutateWithAudit]
   );
 
   const moveAnimalShed = useCallback(
@@ -1383,6 +1502,10 @@ export function useFarmStore() {
           const map = new Map(snap.animalPrev.map((a) => [a.id, a]));
           nextHerd = prev.herd.map((a) => map.get(a.id) ?? a);
         }
+        if (snap?.animalsRemoved?.length) {
+          const existingIds = new Set(nextHerd.map((a) => a.id));
+          nextHerd = [...snap.animalsRemoved.filter((a) => !existingIds.has(a.id)), ...nextHerd];
+        }
 
         let nextCustomers = prev.customers;
         if (snap?.customersRemoved?.length) {
@@ -1554,6 +1677,9 @@ export function useFarmStore() {
     rescheduleAnimalProtocol,
     logVaccine,
     addAnimal,
+    updateAnimal,
+    deleteAnimal,
+    updateAnimalBreeding,
     moveAnimalShed,
     addExpense,
     deleteExpense,

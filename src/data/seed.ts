@@ -348,8 +348,34 @@ function buildSeedHerd(baseDate: string): Animal[] {
       num <= 5 ? addDaysISO(baseDate, -45) : num === 14 ? addDaysISO(baseDate, -93) : addDaysISO(baseDate, -60);
     const fmdOffset = num === 7 ? -2 : num === 14 ? 4 : num === 3 ? 6 : 65 + (i % 25);
     const y = num === 19 ? 0 : +(3.6 + (i % 5) * 0.55).toFixed(1);
-    const calving = num === 19 ? 'Pregnant · Due in 18d' : num % 5 === 0 ? 'Dry-off in 24d' : 'Milking · Peak';
+    const calving = num === 19 ? 'Near Calving · Due in 16d' : num === 1 ? 'Pregnant · 2m left' : num === 5 ? 'AI Done · PD Pending' : num % 5 === 0 ? 'Dry-off in 24d' : 'Milking · Peak';
     push('Buffalo', n, shedId, i % 3 === 0 ? 'Murrah' : 'Graded Murrah', y, undefined, undefined, dewormLast, fmdOffset, calving);
+    const added = list[list.length - 1];
+    if (num === 19) {
+      const aiDate = addDaysISO(baseDate, -284);
+      added.breeding = {
+        aiDate,
+        pdStatus: 'near_calving',
+        expectedCalvingDate: addDaysISO(baseDate, 16),
+        notes: 'Murrah Bull Semen · Keep Calcium Gel ready'
+      };
+    } else if (num === 1) {
+      const aiDate = addMonthsISO(baseDate, -8);
+      added.breeding = {
+        aiDate,
+        pdStatus: 'pregnant',
+        expectedCalvingDate: addMonthsISO(aiDate, 10),
+        notes: 'PD Confirmed by Dr. Rao'
+      };
+    } else if (num === 5) {
+      const aiDate = addDaysISO(baseDate, -52);
+      added.breeding = {
+        aiDate,
+        pdStatus: 'waiting_pd',
+        expectedCalvingDate: addMonthsISO(aiDate, 10),
+        notes: 'Morning AI done · 60-day PD check upcoming'
+      };
+    }
   });
 
   cowNames.forEach((n, i) => {

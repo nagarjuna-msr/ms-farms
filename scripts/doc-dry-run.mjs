@@ -392,5 +392,33 @@ check('v10 regression guards: Milk Rate input never clamps onChange to 10; Voice
   assert.equal(merged.nextCustomers[0].active, false, 'Must not silently un-pause paused customers');
 });
 
+check('v11 Herd Breeding & Calving invariants: Buffalo +10m / Cow +9m gestation, 60d PD check, near_calving <=21d & reminderEnabled', () => {
+  assert.equal(mod.getExpectedCalvingDate('2026-04-12', 'Buffalo'), '2027-02-12', 'Buffalo gestation = +10 months');
+  assert.equal(mod.getExpectedCalvingDate('2026-04-12', 'Cow'), '2027-01-12', 'Cow gestation = +9 months');
+
+  const baseAnimal = mod.createSeedFarmData().herd[0];
+  const near = mod.getBreedingSummary(
+    { ...baseAnimal, breeding: { aiDate: '2026-03-15', pdStatus: 'pregnant', expectedCalvingDate: '2027-01-15' } },
+    '2027-01-02'
+  );
+  assert.equal(near.effectiveStatus, 'near_calving', 'Within 21 days must auto-flag near_calving');
+  assert.equal(near.daysToCalving, 13);
+
+  const pdWaiting = mod.getBreedingSummary(
+    { ...baseAnimal, breeding: { aiDate: '2026-11-10', pdStatus: 'waiting_pd', expectedCalvingDate: '2027-09-10' } },
+    '2027-01-02'
+  );
+  assert.equal(pdWaiting.effectiveStatus, 'waiting_pd');
+  assert.equal(pdWaiting.isPdDue, true, '53 days post-AI should flag 60d PD Check Due');
+
+  const silenced = mod.getAnimalVaccineStatus(
+    { ...baseAnimal, schedules: baseAnimal.schedules.map((s) => ({ ...s, reminderEnabled: false })) },
+    '2027-01-02',
+    14
+  );
+  assert.equal(silenced.status, 'clear');
+  assert.equal(silenced.label, 'Reminder Off');
+});
+
 console.log(`\n=== DRY-RUN SUMMARY: ${passed} PASSED, ${failed} FAILED ===\n`);
 if (failed > 0) process.exit(1);

@@ -91,7 +91,7 @@ rules_version = '2';
 //   - dailyYields: map (required, max 2000 keys) - Daily shed milk yield records
 //   - closedSessions: map (required, max 2000 keys) - Closed morning/evening session flags
 //   - savedSheets: list (optional, max 200 items) - Closed session delivery snapshots
-//   - herd: list (required, max 1000 items) - Cattle, vaccination & optional schedule records
+//   - herd: list (required, max 1000 items) - Cattle, vaccination, optional schedule (incl. reminderEnabled) & optional breeding records
 //   - medicines: list (optional, max 500 items) - Veterinary medicine cabinet inventory
 //   - expenses: list (required, max 5000 items) - Farm expense entries
 //   - extraIncomes: list (optional, max 5000 items) - Non-milk farm income entries
@@ -104,6 +104,7 @@ rules_version = '2';
 //       - upiPhone: string (optional, max 30 chars)
 //       - googleSheetUrl: string (optional, empty or http(s) URL, max 512 chars)
 //       - googleSheetLastSync: string (optional, max 60 chars)
+//       - alertLeadDays: number (optional, 1..90) - Upcoming due alert lead days
 //       - sheds: map (required, keys: 'shed1', 'shed2')
 //           - id: string ('shed1' | 'shed2', immutable identity per key)
 //           - name: string (max 80 chars)
@@ -419,6 +420,7 @@ service cloud.firestore {
           'upiPhone',
           'googleSheetUrl',
           'googleSheetLastSync',
+          'alertLeadDays',
           'sheds',
           'rates',
           'voiceEngine',
@@ -427,7 +429,7 @@ service cloud.firestore {
           'toggles',
           'firebaseConfigJson'
         ]) &&
-        // Optional v3 farm profile & sync metadata
+        // Optional v3/v10 farm profile, sync & alert metadata
         (!('farmName' in settings) || settings.farmName == null ||
           (settings.farmName is string && settings.farmName.size() <= 80)) &&
         (!('upiId' in settings) || settings.upiId == null ||
@@ -439,6 +441,8 @@ service cloud.firestore {
             (settings.googleSheetUrl == '' || isValidUrl(settings.googleSheetUrl)))) &&
         (!('googleSheetLastSync' in settings) || settings.googleSheetLastSync == null ||
           (settings.googleSheetLastSync is string && settings.googleSheetLastSync.size() <= 60)) &&
+        (!('alertLeadDays' in settings) || settings.alertLeadDays == null ||
+          (settings.alertLeadDays is number && settings.alertLeadDays >= 1 && settings.alertLeadDays <= 90)) &&
         // Sheds configuration
         settings.sheds is map &&
         settings.sheds.keys().hasAll(['shed1', 'shed2']) &&
@@ -512,7 +516,8 @@ service cloud.firestore {
         ]) &&
         sched.keys().hasOnly([
           'id', 'protocol', 'lastDoneDate', 'nextDueDate',
-          'adultIntervalMonths', 'calfIntervalMonths', 'medicineId', 'history'
+          'adultIntervalMonths', 'calfIntervalMonths', 'medicineId',
+          'reminderEnabled', 'history'
         ]) &&
         sched.id is string && sched.id.size() >= 1 && sched.id.size() <= 80 &&
         sched.protocol is string && sched.protocol.size() >= 1 && sched.protocol.size() <= 120 &&
@@ -525,7 +530,23 @@ service cloud.firestore {
         sched.calfIntervalMonths >= 0 && sched.calfIntervalMonths <= 120 &&
         (!('medicineId' in sched) || sched.medicineId == null ||
           (sched.medicineId is string && sched.medicineId.size() <= 80)) &&
+        (!('reminderEnabled' in sched) || sched.reminderEnabled == null ||
+          sched.reminderEnabled is bool) &&
         isValidList(sched.history, 200);
+    }
+
+    // Validate optional animal breeding / pregnancy tracking record
+    function isValidAnimalBreeding(b) {
+      return b is map &&
+        b.keys().hasAll(['aiDate', 'pdStatus', 'expectedCalvingDate']) &&
+        b.keys().hasOnly(['aiDate', 'pdStatus', 'expectedCalvingDate', 'deliveredDate', 'notes']) &&
+        b.aiDate is string && b.aiDate.size() <= 20 &&
+        b.pdStatus is string && b.pdStatus in ['waiting_pd', 'pregnant', 'near_calving', 'delivered'] &&
+        b.expectedCalvingDate is string && b.expectedCalvingDate.size() <= 20 &&
+        (!('deliveredDate' in b) || b.deliveredDate == null ||
+          (b.deliveredDate is string && b.deliveredDate.size() <= 20)) &&
+        (!('notes' in b) || b.notes == null ||
+          (b.notes is string && b.notes.size() <= 300));
     }
 
     // Validate the head item of herd array (newest animal is prepended at index 0)
@@ -538,7 +559,7 @@ service cloud.firestore {
         item.keys().hasOnly([
           'id', 'tag', 'name', 'shedId', 'type', 'breed', 'birthDate', 'motherTag',
           'dailyYieldL', 'sparkline', 'calvingStatus', 'nextVaccineName',
-          'nextVaccineDue', 'vaccinations', 'schedules'
+          'nextVaccineDue', 'vaccinations', 'schedules', 'breeding'
         ]) &&
         item.id is string && item.id.size() >= 1 && item.id.size() <= 80 &&
         item.tag is string && item.tag.size() >= 1 && item.tag.size() <= 40 &&
@@ -559,7 +580,8 @@ service cloud.firestore {
         (!('schedules' in item) || item.schedules == null || (
           isValidList(item.schedules, 50) &&
           (item.schedules.size() == 0 || isValidAnimalScheduleItem(item.schedules[0]))
-        ));
+        )) &&
+        (!('breeding' in item) || item.breeding == null || isValidAnimalBreeding(item.breeding));
     }
 
     // Validate the head item of medicines array (newest medicine is prepended at index 0)
@@ -689,10 +711,16 @@ service cloud.firestore {
             'deliveryOverrides',
             'dailyYields',
             'expensesAddedIds',
+            'expensesRemoved',
             'incomesAddedIds',
+            'incomesRemoved',
             'savedSheetsAddedIds',
+            'savedSheetsRemoved',
+            'customersRemoved',
             'animalPrev',
+            'animalsRemoved',
             'paymentsAddedIds',
+            'paymentsRemoved',
             'closedSessions'
           ])
         ));

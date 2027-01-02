@@ -42,7 +42,18 @@ export interface AnimalSchedule {
   adultIntervalMonths: number; // e.g. 3 for Deworming, 6 for FMD
   calfIntervalMonths: number;  // e.g. 1 for Deworming (<24mo calves), 6 for FMD
   medicineId?: string;         // optional link to Medicine.id
+  reminderEnabled?: boolean;   // default true; false silences alerts for this schedule
   history: ScheduleHistoryItem[];
+}
+
+export type BreedingPdStatus = 'waiting_pd' | 'pregnant' | 'near_calving' | 'delivered';
+
+export interface AnimalBreeding {
+  aiDate: string;              // YYYY-MM-DD when Semen / AI was done
+  pdStatus: BreedingPdStatus;  // waiting_pd -> pregnant -> near_calving -> delivered
+  expectedCalvingDate: string; // YYYY-MM-DD (+10m Buffalo, +9m Cow, editable)
+  deliveredDate?: string;      // YYYY-MM-DD when calf was delivered
+  notes?: string;
 }
 
 export interface ShedInfo {
@@ -123,6 +134,7 @@ export interface Animal {
   nextVaccineDue: string;  // YYYY-MM-DD synced to earliest upcoming schedule
   vaccinations: VaccinationRecord[];
   schedules: AnimalSchedule[];
+  breeding?: AnimalBreeding;
 }
 
 export type ExpenseCategory =
@@ -198,6 +210,7 @@ export interface AuditEntry {
     savedSheetsRemoved?: SavedSessionSheet[];
     customersRemoved?: Customer[];
     animalPrev?: Animal[];
+    animalsRemoved?: Animal[];
     paymentsAddedIds?: string[];
     paymentsRemoved?: Payment[];
     closedSessions?: Record<string, Partial<{ morning: boolean; evening: boolean }>>;
@@ -210,6 +223,7 @@ export interface FarmSettings {
   upiPhone?: string;
   googleSheetUrl?: string;
   googleSheetLastSync?: string;
+  alertLeadDays?: number; // days before due date to flag "Due Soon" (default 14)
   sheds: Record<ShedId, ShedInfo>;
   rates: {
     buffalo: number;

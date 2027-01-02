@@ -90,11 +90,98 @@ export function getScheduleIntervalMonths(
 
 export function syncAnimalEarliestVaccine(animal: Animal): Animal {
   if (!animal.schedules || animal.schedules.length === 0) return animal;
-  const sorted = [...animal.schedules].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+  const activeSchedules = animal.schedules.filter((s) => s.reminderEnabled !== false);
+  const pool = activeSchedules.length > 0 ? activeSchedules : animal.schedules;
+  const sorted = [...pool].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
   return {
     ...animal,
     nextVaccineName: sorted[0].protocol,
     nextVaccineDue: sorted[0].nextDueDate
+  };
+}
+
+export function getGestationMonths(animalType: Animal['type']): number {
+  return animalType === 'Cow' ? 9 : 10;
+}
+
+export function getExpectedCalvingDate(aiDate: string, animalType: Animal['type']): string {
+  return addMonthsISO(aiDate, getGestationMonths(animalType));
+}
+
+export function getBreedingSummary(animal: Animal, refDate = todayISO()): {
+  active: boolean;
+  effectiveStatus: 'waiting_pd' | 'pregnant' | 'near_calving' | 'delivered' | 'none';
+  daysToCalving: number | null;
+  pdCheckDueDate: string | null;
+  daysToPdCheck: number | null;
+  isPdDue: boolean;
+  badgeLabel: string;
+} {
+  const b = animal.breeding;
+  if (!b || !b.aiDate) {
+    return {
+      active: false,
+      effectiveStatus: 'none',
+      daysToCalving: null,
+      pdCheckDueDate: null,
+      daysToPdCheck: null,
+      isPdDue: false,
+      badgeLabel: ''
+    };
+  }
+  const pdCheckDueDate = addMonthsISO(b.aiDate, 2); // ~60 days post-AI PD check
+  const daysToPdCheck = daysDiffISO(refDate, pdCheckDueDate);
+  const daysToCalving = daysDiffISO(refDate, b.expectedCalvingDate);
+
+  if (b.pdStatus === 'delivered') {
+    return {
+      active: false,
+      effectiveStatus: 'delivered',
+      daysToCalving: 0,
+      pdCheckDueDate,
+      daysToPdCheck,
+      isPdDue: false,
+      badgeLabel: 'Delivered'
+    };
+  }
+
+  if (b.pdStatus === 'waiting_pd') {
+    const isPdDue = daysToPdCheck <= 14;
+    return {
+      active: true,
+      effectiveStatus: 'waiting_pd',
+      daysToCalving,
+      pdCheckDueDate,
+      daysToPdCheck,
+      isPdDue,
+      badgeLabel:
+        daysToPdCheck < 0
+          ? `PD Overdue · ${Math.abs(daysToPdCheck)}d`
+          : daysToPdCheck === 0
+            ? 'PD Check Today'
+            : `PD in ${daysToPdCheck}d`
+    };
+  }
+
+  const effectiveStatus =
+    b.pdStatus === 'near_calving' || daysToCalving <= 21 ? 'near_calving' : 'pregnant';
+  const badgeLabel =
+    daysToCalving < 0
+      ? `Calving Due · ${Math.abs(daysToCalving)}d`
+      : daysToCalving === 0
+        ? 'Calving Today'
+        : daysToCalving <= 30
+          ? `Calving in ${daysToCalving}d`
+          : `Pregnant · ${Math.max(1, Math.round(daysToCalving / 30))}m left`;
+
+  return {
+    active: true,
+    effectiveStatus,
+    daysToCalving,
+    pdCheckDueDate,
+    daysToPdCheck,
+    isPdDue: false,
+    badgeLabel
   };
 }
 
@@ -130,20 +217,22 @@ export function getFlattenedSchedules(
   shedFilter: ShedFilter = 'all',
   refDate = todayISO()
 ): FlattenedScheduleDue[] {
+  const leadDays = data.settings.alertLeadDays ?? 14;
   const out: FlattenedScheduleDue[] = [];
   for (const animal of data.herd) {
     if (shedFilter !== 'all' && animal.shedId !== shedFilter) continue;
     const list = animal.schedules?.length ? animal.schedules : [];
     for (const schedule of list) {
+      if (schedule.reminderEnabled === false) continue;
       const daysDiff = daysDiffISO(refDate, schedule.nextDueDate);
       const status: 'overdue' | 'due' | 'clear' =
-        daysDiff < 0 ? 'overdue' : daysDiff <= 7 ? 'due' : 'clear';
+        daysDiff < 0 ? 'overdue' : daysDiff <= leadDays ? 'due' : 'clear';
       const label =
         daysDiff < 0
           ? `Overdue · ${Math.abs(daysDiff)}d`
           : daysDiff === 0
             ? 'Due Today'
-            : daysDiff <= 14
+            : daysDiff <= leadDays
               ? `Due in ${daysDiff}d`
               : `In ${daysDiff}d`;
       out.push({ animal, schedule, status, daysDiff, label });
@@ -508,37 +597,52 @@ export function getMonthlyFinances(data: FarmData, monthISO: string, shedFilter:
   };
 }
 
-export function getAnimalVaccineStatus(animal: Animal, refDate = todayISO()): {
+export function getAnimalVaccineStatus(
+  animal: Animal,
+  refDate = todayISO(),
+  leadDays = 14
+): {
   status: 'overdue' | 'due' | 'clear';
   daysDiff: number;
   label: string;
 } {
+  const activeSchedules = (animal.schedules || []).filter((s) => s.reminderEnabled !== false);
   let earliestDue = animal.nextVaccineDue;
-  if (animal.schedules && animal.schedules.length > 0) {
-    const sorted = [...animal.schedules].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
+  if (activeSchedules.length > 0) {
+    const sorted = [...activeSchedules].sort((a, b) => a.nextDueDate.localeCompare(b.nextDueDate));
     earliestDue = sorted[0].nextDueDate;
+  } else if (animal.schedules && animal.schedules.length > 0) {
+    // All schedules have reminders paused
+    return { status: 'clear', daysDiff: 999, label: 'Reminder Off' };
   }
   const daysDiff = daysDiffISO(refDate, earliestDue);
 
   if (daysDiff < 0) {
     return { status: 'overdue', daysDiff, label: `Overdue · ${Math.abs(daysDiff)}d` };
   }
-  if (daysDiff <= 7) {
+  if (daysDiff <= leadDays) {
     return { status: 'due', daysDiff, label: daysDiff === 0 ? 'Due Today' : `Due in ${daysDiff}d` };
   }
   return { status: 'clear', daysDiff, label: `Clear · ${daysDiff}d` };
 }
 
-export function getHerdVaccineSummary(data: FarmData, shedFilter: ShedFilter = 'all') {
+export function getHerdVaccineSummary(
+  data: FarmData,
+  shedFilter: ShedFilter = 'all',
+  refDate = todayISO()
+) {
+  const leadDays = data.settings.alertLeadDays ?? 14;
   const herd = data.herd.filter((a) => shedFilter === 'all' || a.shedId === shedFilter);
   let overdue = 0;
   let due = 0;
+  let activePregnant = 0;
   for (const a of herd) {
-    const s = getAnimalVaccineStatus(a).status;
+    const s = getAnimalVaccineStatus(a, refDate, leadDays).status;
     if (s === 'overdue') overdue++;
     else if (s === 'due') due++;
+    if (getBreedingSummary(a, refDate).active) activePregnant++;
   }
-  return { totalCattle: herd.length, overdue, due, alertTotal: overdue + due };
+  return { totalCattle: herd.length, overdue, due, alertTotal: overdue + due, activePregnant };
 }
 
 export function formatMonthShortLabel(monthISO: string): string {

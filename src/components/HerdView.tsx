@@ -1,41 +1,55 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import {
+  AlertTriangle,
+  Baby,
+  Bell,
+  BellOff,
   Calculator,
   CalendarClock,
   Check,
+  ChevronDown,
   Edit3,
   FileSpreadsheet,
+  HeartPulse,
+  MessageCircle,
   Pill,
   Plus,
   Search,
   ShieldAlert,
+  Sparkles,
   Trash2
 } from 'lucide-react';
 import {
   PROTOCOL_DEFAULTS,
   type Animal,
+  type AnimalBreeding,
   type AnimalSchedule,
   type AnimalType,
   type FarmData,
   type Medicine,
   type MedicineForm
 } from '../types';
-import { todayISO } from '../data/seed';
+import { addDaysISO, todayISO } from '../data/seed';
 import {
   addMonthsISO,
+  buildWhatsAppUrl,
   formatDateShort,
   formatMedicineForm,
   getAnimalVaccineStatus,
+  getBreedingSummary,
+  getExpectedCalvingDate,
+  getGestationMonths,
   getHerdVaccineSummary,
   isCalfOn
 } from '../utils/farmMath';
 import { ModalSheet } from './ModalSheet';
-import { ChipRail, UnderlineTabs, type ChipItem } from './UIPrimitives';
+import { UnderlineTabs } from './UIPrimitives';
 
 export type HerdSubTab = 'cattle' | 'medicines' | 'deworm' | 'calving';
 
 interface HerdViewProps {
   data: FarmData;
+  activeDate?: string;
   initialSubTab?: HerdSubTab;
   onSubTabHandled?: () => void;
   onLogVaccine: (animalId: string, protocolName?: string) => void;
@@ -46,6 +60,7 @@ interface HerdViewProps {
     adultIntervalMonths: number;
     calfIntervalMonths: number;
     medicineId?: string;
+    reminderEnabled?: boolean;
     notes?: string;
   }) => void;
   onRescheduleAnimal: (params: {
@@ -54,12 +69,17 @@ interface HerdViewProps {
     nextDueDate: string;
     intervalMonths: number;
     medicineId?: string;
+    reminderEnabled?: boolean;
   }) => void;
   onAddAnimal: (
     animal: Omit<Animal, 'id' | 'sparkline' | 'vaccinations' | 'schedules'> & {
       schedules?: AnimalSchedule[];
     }
   ) => void;
+  onUpdateAnimal: (id: string, patch: Partial<Animal>) => void;
+  onDeleteAnimal: (id: string) => void;
+  onUpdateBreeding: (animalId: string, breeding: AnimalBreeding | null, statusLabel?: string) => void;
+  onUpdateAlertLeadDays: (days: number) => void;
   onAddMedicine: (med: Omit<Medicine, 'id' | 'updatedAt'>) => void;
   onUpdateMedicine: (id: string, patch: Partial<Medicine>) => void;
   onDeleteMedicine: (id: string) => void;
@@ -162,17 +182,24 @@ const CALVING_STEPS = [
 
 export const HerdView: React.FC<HerdViewProps> = ({
   data,
+  activeDate,
   initialSubTab,
   onSubTabHandled,
   onLogVaccine,
   onLogBatchSchedule,
   onRescheduleAnimal,
   onAddAnimal,
+  onUpdateAnimal,
+  onDeleteAnimal,
+  onUpdateBreeding,
+  onUpdateAlertLeadDays,
   onAddMedicine,
   onUpdateMedicine,
   onDeleteMedicine,
   onOpenSheetSync
 }) => {
+  const refDate = activeDate || todayISO();
+  const leadDays = data.settings.alertLeadDays ?? 14;
   const [subTab, setSubTab] = useState<HerdSubTab>(initialSubTab || 'cattle');
 
   useEffect(() => {
@@ -182,10 +209,12 @@ export const HerdView: React.FC<HerdViewProps> = ({
     }
   }, [initialSubTab, onSubTabHandled]);
 
-  const [filter, setFilter] = useState<'all' | 'overdue' | 'due' | 'adult' | 'calf'>('all');
+  const [filter, setFilter] = useState<'all' | 'alerts' | 'pregnant' | 'adult' | 'calf'>('all');
 
-  // Add Animal modal
+  // Add / Edit Animal modal
   const [addOpen, setAddOpen] = useState(false);
+  const [editingAnimalId, setEditingAnimalId] = useState<string | null>(null);
+  const [confirmDeleteAnimal, setConfirmDeleteAnimal] = useState(false);
   const [tag, setTag] = useState('');
   const [name, setName] = useState('');
   const [type, setType] = useState<AnimalType>('Buffalo');
@@ -193,22 +222,35 @@ export const HerdView: React.FC<HerdViewProps> = ({
   const [birthDate, setBirthDate] = useState('');
   const [motherTag, setMotherTag] = useState('');
   const [dailyYieldL, setDailyYieldL] = useState('6.0');
-  const [nextDue, setNextDue] = useState(addMonthsISO(todayISO(), 3));
+  const [nextDue, setNextDue] = useState(addMonthsISO(refDate, 3));
 
-  // Easy Reschedule modal
+  // Unified Quick Log modal (Deworming | Vaccination | Semen / AI)
   const [rescheduleAnimalId, setRescheduleAnimalId] = useState<string | null>(null);
+  const [quickLogTab, setQuickLogTab] = useState<'deworm' | 'vaccine' | 'ai'>('deworm');
   const [resProtocol, setResProtocol] = useState('Deworming');
-  const [resNextDate, setResNextDate] = useState(todayISO());
+  const [resDoneDate, setResDoneDate] = useState(refDate);
+  const [resNextDate, setResNextDate] = useState(refDate);
   const [resIntervalM, setResIntervalM] = useState(3);
   const [resMedId, setResMedId] = useState('');
+  const [resReminderOn, setResReminderOn] = useState(true);
+
+  // Semen / AI fields inside Quick Log
+  const [aiDate, setAiDate] = useState(refDate);
+  const [aiPdConfirmed, setAiPdConfirmed] = useState(false);
+  const [aiExpectedDate, setAiExpectedDate] = useState(addMonthsISO(refDate, 10));
+  const [aiNotes, setAiNotes] = useState('');
+
+  // Quick Adult Animal Selector modal for "+ Log Semen / AI" on Calving tab
+  const [pickAiAnimalOpen, setPickAiAnimalOpen] = useState(false);
+  const [careGuideOpen, setCareGuideOpen] = useState(false);
 
   // Batch Log modal
   const [batchOpen, setBatchOpen] = useState(false);
   const [batchProtocol, setBatchProtocol] = useState('Deworming');
-  const [batchDoneDate, setBatchDoneDate] = useState(todayISO());
+  const [batchDoneDate, setBatchDoneDate] = useState(refDate);
   const [batchAdultM, setBatchAdultM] = useState('3');
   const [batchCalfM, setBatchCalfM] = useState('1');
-  const [batchMedId, setBatchMedId] = useState('med-deworm');
+  const [batchMedId, setBatchMedId] = useState('med-fentas');
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
 
   // Medicines modal
@@ -227,36 +269,57 @@ export const HerdView: React.FC<HerdViewProps> = ({
   const [dewormGroup, setDewormGroup] = useState<'calf' | 'adult'>('calf');
   const [weightKg, setWeightKg] = useState('150');
 
-  const summary = useMemo(() => getHerdVaccineSummary(data, 'all'), [data]);
+  const summary = useMemo(() => getHerdVaccineSummary(data, 'all', refDate), [data, refDate]);
 
-  const cattleFilterChips = useMemo<ChipItem<'all' | 'overdue' | 'due' | 'adult' | 'calf'>[]>(() => {
-    const chips: ChipItem<'all' | 'overdue' | 'due' | 'adult' | 'calf'>[] = [];
-    if (summary.overdue > 0) {
-      chips.push({ id: 'overdue', label: 'Overdue', count: summary.overdue, tone: 'danger' });
+  const herdCounts = useMemo(() => {
+    let adults = 0;
+    let calves = 0;
+    let pregnant = 0;
+    let waitingPd = 0;
+    for (const a of data.herd) {
+      if (isCalfOn(a, refDate)) calves++;
+      else adults++;
+      const b = getBreedingSummary(a, refDate);
+      if (b.active) {
+        pregnant++;
+        if (b.effectiveStatus === 'waiting_pd') waitingPd++;
+      }
     }
-    if (summary.alertTotal > 0) {
-      chips.push({ id: 'due', label: 'Due Soon', count: summary.alertTotal, tone: 'warn' });
-    }
-    chips.push(
-      { id: 'all', label: 'All Cattle', count: summary.totalCattle },
-      { id: 'adult', label: 'Adults' },
-      { id: 'calf', label: 'Calves' }
-    );
-    return chips;
-  }, [summary]);
+    return { adults, calves, pregnant, waitingPd, confirmedPregnant: pregnant - waitingPd };
+  }, [data.herd, refDate]);
+
+  const activeCalvingList = useMemo(() => {
+    return data.herd
+      .map((animal) => ({ animal, breeding: getBreedingSummary(animal, refDate) }))
+      .filter((x) => x.breeding.active)
+      .sort((a, b) => {
+        const aDays = a.breeding.effectiveStatus === 'waiting_pd' ? (a.breeding.daysToPdCheck ?? 999) : (a.breeding.daysToCalving ?? 999);
+        const bDays = b.breeding.effectiveStatus === 'waiting_pd' ? (b.breeding.daysToPdCheck ?? 999) : (b.breeding.daysToCalving ?? 999);
+        return aDays - bDays;
+      });
+  }, [data.herd, refDate]);
+
+  const adultAnimals = useMemo(
+    () => data.herd.filter((a) => !isCalfOn(a, refDate)),
+    [data.herd, refDate]
+  );
 
   const filteredCattle = useMemo(() => {
     return data.herd
-      .map((a) => ({ animal: a, vac: getAnimalVaccineStatus(a) }))
-      .filter(({ animal, vac }) => {
-        if (filter === 'overdue') return vac.status === 'overdue';
-        if (filter === 'due') return vac.status === 'overdue' || vac.status === 'due';
-        if (filter === 'calf') return isCalfOn(animal);
-        if (filter === 'adult') return !isCalfOn(animal);
+      .map((a) => ({
+        animal: a,
+        vac: getAnimalVaccineStatus(a, refDate, leadDays),
+        breeding: getBreedingSummary(a, refDate)
+      }))
+      .filter(({ animal, vac, breeding }) => {
+        if (filter === 'alerts') return vac.status === 'overdue' || vac.status === 'due' || breeding.isPdDue;
+        if (filter === 'pregnant') return breeding.active;
+        if (filter === 'calf') return isCalfOn(animal, refDate);
+        if (filter === 'adult') return !isCalfOn(animal, refDate);
         return true;
       })
       .sort((a, b) => a.vac.daysDiff - b.vac.daysDiff);
-  }, [data.herd, filter]);
+  }, [data.herd, filter, refDate, leadDays]);
 
   const filteredMedicines = useMemo(() => {
     const q = medSearch.trim().toLowerCase();
@@ -266,21 +329,41 @@ export const HerdView: React.FC<HerdViewProps> = ({
         m.name.toLowerCase().includes(q) ||
         m.cause.toLowerCase().includes(q) ||
         m.usage.toLowerCase().includes(q) ||
+        formatMedicineForm(m.form).toLowerCase().includes(q) ||
         (m.notes || '').toLowerCase().includes(q)
     );
   }, [data.medicines, medSearch]);
 
-  const openAddAnimalModal = (presetType: AnimalType = 'Buffalo') => {
+  const openAddAnimalModal = (
+    presetType: AnimalType = 'Buffalo',
+    prefill?: { motherTag?: string; birthDate?: string; nextDue?: string }
+  ) => {
     const isCalf = presetType === 'Calf';
     const nextNum = data.herd.length + 1;
+    setEditingAnimalId(null);
+    setConfirmDeleteAnimal(false);
     setType(presetType);
     setTag(isCalf ? `CF-${String(nextNum).padStart(2, '0')}` : `MS-${String(nextNum).padStart(2, '0')}`);
     setName('');
-    setBreed(isCalf ? 'Buffalo Calf' : 'Murrah');
-    setBirthDate('');
-    setMotherTag('');
+    setBreed(isCalf ? 'Buffalo Calf' : presetType === 'Cow' ? 'Gir / Cross' : 'Murrah');
+    setBirthDate(prefill?.birthDate || '');
+    setMotherTag(prefill?.motherTag || '');
     setDailyYieldL(isCalf ? '0' : '6.0');
-    setNextDue(addMonthsISO(todayISO(), isCalf ? 1 : 3));
+    setNextDue(prefill?.nextDue || addMonthsISO(refDate, isCalf ? 1 : 3));
+    setAddOpen(true);
+  };
+
+  const openEditAnimalModal = (a: Animal) => {
+    setEditingAnimalId(a.id);
+    setConfirmDeleteAnimal(false);
+    setType(a.type);
+    setTag(a.tag);
+    setName(a.name);
+    setBreed(a.breed);
+    setBirthDate(a.birthDate || '');
+    setMotherTag(a.motherTag || '');
+    setDailyYieldL(String(a.dailyYieldL ?? 0));
+    setNextDue(a.nextVaccineDue || addMonthsISO(refDate, isCalfOn(a, refDate) ? 1 : 3));
     setAddOpen(true);
   };
 
@@ -288,40 +371,93 @@ export const HerdView: React.FC<HerdViewProps> = ({
     e.preventDefault();
     if (!name.trim()) return;
     const isCalf = type === 'Calf';
-    onAddAnimal({
-      tag: tag.trim() || `MS-${data.herd.length + 1}`,
-      name: name.trim(),
-      shedId: 'shed1',
-      type,
-      breed: breed.trim() || type,
-      birthDate: birthDate || undefined,
-      motherTag: isCalf && motherTag.trim() ? motherTag.trim() : undefined,
-      dailyYieldL: isCalf ? 0 : Math.max(0, parseFloat(dailyYieldL) || 0),
-      calvingStatus: isCalf ? 'Growing Calf' : 'Milking · Healthy',
-      nextVaccineName: 'Deworming',
-      nextVaccineDue: nextDue
-    });
+    if (editingAnimalId) {
+      onUpdateAnimal(editingAnimalId, {
+        tag: tag.trim() || 'MS-01',
+        name: name.trim(),
+        type,
+        breed: breed.trim() || type,
+        birthDate: birthDate || undefined,
+        motherTag: isCalf && motherTag.trim() ? motherTag.trim() : undefined,
+        dailyYieldL: isCalf ? 0 : Math.max(0, parseFloat(dailyYieldL) || 0)
+      });
+    } else {
+      onAddAnimal({
+        tag: tag.trim() || `MS-${data.herd.length + 1}`,
+        name: name.trim(),
+        shedId: 'shed1',
+        type,
+        breed: breed.trim() || type,
+        birthDate: birthDate || undefined,
+        motherTag: isCalf && motherTag.trim() ? motherTag.trim() : undefined,
+        dailyYieldL: isCalf ? 0 : Math.max(0, parseFloat(dailyYieldL) || 0),
+        calvingStatus: isCalf ? 'Growing Calf' : 'Milking · Healthy',
+        nextVaccineName: 'Deworming',
+        nextVaccineDue: nextDue
+      });
+    }
     setAddOpen(false);
+    setEditingAnimalId(null);
   };
 
-  const openReschedule = (animal: Animal) => {
+  const openQuickLog = (animal: Animal, initialTab?: 'deworm' | 'vaccine' | 'ai') => {
     const sorted = [...(animal.schedules || [])].sort((a, b) =>
       a.nextDueDate.localeCompare(b.nextDueDate)
     );
     const first = sorted[0];
-    const calf = isCalfOn(animal);
+    const calf = isCalfOn(animal, refDate);
+    const isPreg = getBreedingSummary(animal, refDate).active;
+    const startTab =
+      initialTab && !(initialTab === 'ai' && calf)
+        ? initialTab
+        : first && !/deworm/i.test(first.protocol)
+          ? 'vaccine'
+          : 'deworm';
+
     setRescheduleAnimalId(animal.id);
-    setResProtocol(first?.protocol || 'Deworming');
-    setResNextDate(first?.nextDueDate || animal.nextVaccineDue || addMonthsISO(todayISO(), calf ? 1 : 3));
-    setResIntervalM(
-      first ? (calf ? first.calfIntervalMonths : first.adultIntervalMonths) : calf ? 1 : 3
+    setQuickLogTab(startTab);
+    setResDoneDate(refDate);
+
+    if (startTab === 'vaccine') {
+      const vacSch = (animal.schedules || []).find((s) => !/deworm/i.test(s.protocol));
+      const proto = vacSch?.protocol || 'FMD Booster';
+      const intM = vacSch ? (calf ? vacSch.calfIntervalMonths : vacSch.adultIntervalMonths) : 6;
+      setResProtocol(proto);
+      setResIntervalM(intM);
+      setResNextDate(vacSch?.nextDueDate || addMonthsISO(refDate, intM));
+      setResMedId(vacSch?.medicineId || '');
+      setResReminderOn(vacSch?.reminderEnabled !== false);
+    } else {
+      const dewSch = (animal.schedules || []).find((s) => /deworm/i.test(s.protocol));
+      const intM = dewSch ? (calf ? dewSch.calfIntervalMonths : dewSch.adultIntervalMonths) : calf ? 1 : 3;
+      setResProtocol('Deworming');
+      setResIntervalM(intM);
+      setResNextDate(dewSch?.nextDueDate || animal.nextVaccineDue || addMonthsISO(refDate, intM));
+      setResMedId(
+        isPreg
+          ? 'med-fentas'
+          : dewSch?.medicineId || (calf ? 'med-fentas' : 'med-fentas')
+      );
+      setResReminderOn(dewSch?.reminderEnabled !== false);
+    }
+
+    // Initialize Semen / AI tab fields
+    const existingB = animal.breeding;
+    const startAi = existingB?.aiDate && existingB.pdStatus !== 'delivered' ? existingB.aiDate : refDate;
+    setAiDate(startAi);
+    setAiPdConfirmed(existingB?.pdStatus === 'pregnant' || existingB?.pdStatus === 'near_calving');
+    setAiExpectedDate(
+      existingB?.expectedCalvingDate && existingB.pdStatus !== 'delivered'
+        ? existingB.expectedCalvingDate
+        : getExpectedCalvingDate(startAi, animal.type)
     );
-    setResMedId(first?.medicineId || (calf ? 'med-fentas' : 'med-deworm'));
+    setAiNotes(existingB?.notes || '');
   };
 
   const switchRescheduleProtocol = (animal: Animal, proto: string) => {
     setResProtocol(proto);
-    const calf = isCalfOn(animal);
+    const calf = isCalfOn(animal, refDate);
+    const isPreg = getBreedingSummary(animal, refDate).active;
     const existing = (animal.schedules || []).find(
       (s) => s.protocol.toLowerCase() === proto.toLowerCase()
     );
@@ -336,8 +472,9 @@ export const HerdView: React.FC<HerdViewProps> = ({
           : def.adultIntervalMonths
         : 3;
     setResIntervalM(nextInterval);
-    setResNextDate(existing?.nextDueDate || addMonthsISO(todayISO(), nextInterval));
-    setResMedId(existing?.medicineId || '');
+    setResNextDate(existing?.nextDueDate || addMonthsISO(resDoneDate, nextInterval));
+    setResMedId(existing?.medicineId || (/deworm/i.test(proto) ? (isPreg || calf ? 'med-fentas' : 'med-fentas') : ''));
+    setResReminderOn(existing?.reminderEnabled !== false);
   };
 
   const handleSaveReschedule = (e: React.FormEvent) => {
@@ -348,17 +485,37 @@ export const HerdView: React.FC<HerdViewProps> = ({
       protocol: resProtocol.trim() || 'Deworming',
       nextDueDate: resNextDate,
       intervalMonths: resIntervalM,
-      medicineId: resMedId || undefined
+      medicineId: resMedId || undefined,
+      reminderEnabled: resReminderOn
     });
+    setRescheduleAnimalId(null);
+  };
+
+  const handleSaveBreeding = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!rescheduleAnimalId || !rescheduleAnimal) return;
+    const edd = aiExpectedDate || getExpectedCalvingDate(aiDate, rescheduleAnimal.type);
+    onUpdateBreeding(
+      rescheduleAnimalId,
+      {
+        aiDate,
+        pdStatus: aiPdConfirmed ? 'pregnant' : 'waiting_pd',
+        expectedCalvingDate: edd,
+        notes: aiNotes.trim() || undefined
+      },
+      aiPdConfirmed
+        ? `AI Confirmed Pregnant · Due ${formatDateShort(edd)}`
+        : `Semen / AI logged · 60d PD check scheduled`
+    );
     setRescheduleAnimalId(null);
   };
 
   const openBatchLog = () => {
     setBatchProtocol('Deworming');
-    setBatchDoneDate(todayISO());
+    setBatchDoneDate(refDate);
     setBatchAdultM('3');
     setBatchCalfM('1');
-    setBatchMedId('med-deworm');
+    setBatchMedId('med-fentas');
     setSelectedIds([]);
     setBatchOpen(true);
   };
@@ -451,9 +608,9 @@ export const HerdView: React.FC<HerdViewProps> = ({
         <UnderlineTabs
           items={[
             { id: 'cattle', label: 'Cattle', count: summary.totalCattle },
+            { id: 'calving', label: 'Calving', count: activeCalvingList.length },
             { id: 'medicines', label: 'Meds', count: data.medicines.length },
-            { id: 'deworm', label: 'Deworm' },
-            { id: 'calving', label: 'Calving' }
+            { id: 'deworm', label: 'Deworm' }
           ]}
           activeId={subTab}
           onChange={setSubTab}
@@ -461,44 +618,119 @@ export const HerdView: React.FC<HerdViewProps> = ({
       </div>
 
       {/* ================================================================= */}
-      {/* SUB-TAB 1: CATTLE (COMPACT CONTROLS + FLAT 1-TAP CARDS)           */}
+      {/* SUB-TAB 1: CATTLE (4-TILE KPI FILTER + 1-TAP QUICK LOG)           */}
       {/* ================================================================= */}
       {subTab === 'cattle' && (
         <div className="space-y-3">
-          {/* Compact Single Control Row: Scrollable Chips (with Overdue first!) */}
-          <ChipRail items={cattleFilterChips} activeId={filter} onChange={setFilter} />
+          {/* 4-Tile Tappable KPI Filter Strip (Tap active tile again to view All) */}
+          <div className="grid grid-cols-4 gap-2">
+            {(
+              [
+                { id: 'adult', label: 'Adults', count: herdCounts.adults, tone: 'ink' },
+                { id: 'calf', label: 'Calves', count: herdCounts.calves, tone: 'gold' },
+                { id: 'pregnant', label: 'Pregnant', count: herdCounts.pregnant, tone: 'emerald' },
+                { id: 'alerts', label: 'Alerts', count: summary.alertTotal, tone: summary.overdue > 0 ? 'clay' : 'gold' }
+              ] as const
+            ).map((tile) => {
+              const active = filter === tile.id;
+              const accent =
+                tile.tone === 'clay'
+                  ? 'var(--clay)'
+                  : tile.tone === 'emerald'
+                    ? 'var(--emerald)'
+                    : tile.tone === 'gold'
+                      ? 'var(--gold-deep)'
+                      : 'var(--ink)';
+              return (
+                <button
+                  key={tile.id}
+                  type="button"
+                  onClick={() => setFilter((cur) => (cur === tile.id ? 'all' : tile.id))}
+                  className="s-card px-2 py-2.5 text-center transition-all press"
+                  style={{
+                    background: active ? 'var(--ink)' : 'var(--porcelain)',
+                    borderColor: active ? 'var(--ink)' : undefined,
+                    color: active ? '#FFFDF9' : 'var(--ink)'
+                  }}
+                >
+                  <div
+                    className="font-serif-display text-[19px] font-bold leading-none tabular"
+                    style={{ color: active ? '#F8CB6A' : accent }}
+                  >
+                    {tile.count}
+                  </div>
+                  <div
+                    className="text-[11px] font-semibold mt-1 truncate"
+                    style={{ color: active ? 'rgba(255,253,249,0.86)' : 'var(--ink-soft)' }}
+                  >
+                    {tile.label}
+                  </div>
+                </button>
+              );
+            })}
+          </div>
 
-          {/* Clean 2-Button Action Row */}
-          <div className="grid grid-cols-2 gap-2.5">
+          {/* Clean Action Row + Alert Lead Window Pill */}
+          <div className="flex items-center gap-2">
             <button
               data-tour="herd-batch-btn"
               onClick={openBatchLog}
-              className="h-10 rounded-[12px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+              className="flex-1 h-10 rounded-[12px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
               style={{ background: 'var(--emerald)' }}
             >
-              <CalendarClock className="w-4 h-4" />
-              Batch Deworm / Vac
+              <CalendarClock className="w-4 h-4 shrink-0" />
+              Batch Log
             </button>
             <button
               onClick={() => openAddAnimalModal('Buffalo')}
-              className="h-10 rounded-[12px] text-[13px] font-semibold inline-flex items-center justify-center gap-1.5 press"
+              className="flex-1 h-10 rounded-[12px] text-[12.5px] font-semibold inline-flex items-center justify-center gap-1.5 press"
               style={{ background: 'var(--porcelain)', border: '1px solid var(--hairline)', color: 'var(--ink)' }}
             >
-              <Plus className="w-4 h-4" />
-              Add Cattle / Calf
+              <Plus className="w-4 h-4 shrink-0" />
+              Add Animal
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                const cycle = [7, 14, 30];
+                const next = cycle[(cycle.indexOf(leadDays) + 1) % cycle.length];
+                onUpdateAlertLeadDays(next);
+              }}
+              className="h-10 px-2.5 rounded-[12px] text-[11.5px] font-semibold inline-flex items-center gap-1 shrink-0 press"
+              style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+              title="Tap to change early alert lead window (7d / 14d / 30d)"
+            >
+              <Bell className="w-3.5 h-3.5 text-[var(--gold-deep)]" />
+              <span>{leadDays}d</span>
             </button>
           </div>
+
+          {filter !== 'all' && (
+            <div className="flex items-center justify-between px-1 text-[12px] text-[var(--ink-soft)]">
+              <span>
+                Showing <strong className="text-[var(--ink)]">{filteredCattle.length}</strong> ({filter})
+              </span>
+              <button
+                type="button"
+                onClick={() => setFilter('all')}
+                className="font-semibold text-[var(--emerald)] press"
+              >
+                Show All ({summary.totalCattle})
+              </button>
+            </div>
+          )}
 
           {/* Flat 1-Tap Cattle Cards */}
           <div className="space-y-2.5">
             {filteredCattle.length === 0 ? (
               <div className="s-card p-6 text-center text-[14px] text-[var(--ink-soft)]">
-                No cattle match this filter.
+                No animals match this filter.
               </div>
             ) : (
-              filteredCattle.map(({ animal: a, vac }, cardIdx) => {
-                const calf = isCalfOn(a);
-                const sortedSch = [...(a.schedules || [])].sort((x, y) =>
+              filteredCattle.map(({ animal: a, vac, breeding }, cardIdx) => {
+                const calf = isCalfOn(a, refDate);
+                const activeSchs = (a.schedules || []).filter((s) => s.reminderEnabled !== false);
+                const sortedSch = [...(activeSchs.length ? activeSchs : a.schedules || [])].sort((x, y) =>
                   x.nextDueDate.localeCompare(y.nextDueDate)
                 );
                 const nextSch = sortedSch[0];
@@ -525,14 +757,19 @@ export const HerdView: React.FC<HerdViewProps> = ({
                     data-tour={cardIdx === 0 ? 'herd-first-card' : undefined}
                     className="s-card p-4 space-y-3"
                     style={{
-                      borderLeft: vac.status !== 'clear' ? `3.5px solid ${statusColor}` : undefined,
+                      borderLeft:
+                        vac.status !== 'clear'
+                          ? `3.5px solid ${statusColor}`
+                          : breeding.active
+                            ? '3.5px solid var(--emerald)'
+                            : undefined,
                       contentVisibility: 'auto',
-                      containIntrinsicSize: '0 154px'
+                      containIntrinsicSize: '0 162px'
                     }}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
+                        <div className="flex items-center gap-1.5 flex-wrap">
                           <span className="text-[15px] font-semibold text-[var(--ink)]">{a.name}</span>
                           <span
                             className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
@@ -545,7 +782,29 @@ export const HerdView: React.FC<HerdViewProps> = ({
                               className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
                               style={{ background: 'var(--gold-wash)', color: 'var(--gold-deep)' }}
                             >
-                              Calf · 1m
+                              Calf
+                            </span>
+                          )}
+                          {breeding.active && (
+                            <span
+                              className="px-2 py-0.5 rounded-full text-[11px] font-semibold inline-flex items-center gap-1"
+                              style={{
+                                background:
+                                  breeding.effectiveStatus === 'near_calving'
+                                    ? 'var(--clay-wash)'
+                                    : breeding.effectiveStatus === 'waiting_pd'
+                                      ? 'var(--gold-wash)'
+                                      : 'var(--emerald-wash)',
+                                color:
+                                  breeding.effectiveStatus === 'near_calving'
+                                    ? 'var(--clay)'
+                                    : breeding.effectiveStatus === 'waiting_pd'
+                                      ? 'var(--gold-deep)'
+                                      : 'var(--emerald)'
+                              }}
+                            >
+                              <HeartPulse className="w-3 h-3" />
+                              {breeding.badgeLabel}
                             </span>
                           )}
                         </div>
@@ -556,12 +815,24 @@ export const HerdView: React.FC<HerdViewProps> = ({
                         </div>
                       </div>
 
-                      <span
-                        className="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0"
-                        style={{ background: statusBg, color: statusColor }}
-                      >
-                        {vac.label}
-                      </span>
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
+                          style={{ background: statusBg, color: statusColor }}
+                        >
+                          {vac.label}
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => openEditAnimalModal(a)}
+                          className="w-7 h-7 rounded-full flex items-center justify-center press"
+                          style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+                          aria-label={`Edit ${a.name}`}
+                          title="Edit or delete animal"
+                        >
+                          <Edit3 className="w-3.5 h-3.5" />
+                        </button>
+                      </div>
                     </div>
 
                     {/* Next Schedule Inset Row */}
@@ -570,9 +841,14 @@ export const HerdView: React.FC<HerdViewProps> = ({
                       style={{ background: 'var(--canvas)' }}
                     >
                       <div className="min-w-0">
-                        <div className="text-[13px] font-semibold text-[var(--ink)]">
-                          Next {nextSch?.protocol || a.nextVaccineName} ·{' '}
-                          {formatDateShort(nextSch?.nextDueDate || a.nextVaccineDue)}
+                        <div className="text-[13px] font-semibold text-[var(--ink)] flex items-center gap-1.5">
+                          <span>
+                            Next {nextSch?.protocol || a.nextVaccineName} ·{' '}
+                            {formatDateShort(nextSch?.nextDueDate || a.nextVaccineDue)}
+                          </span>
+                          {nextSch?.reminderEnabled === false && (
+                            <BellOff className="w-3.5 h-3.5 text-[var(--ink-faint)] shrink-0" />
+                          )}
                         </div>
                         <div className="text-[12px] text-[var(--ink-soft)] truncate mt-0.5">
                           {linkedMed
@@ -586,11 +862,11 @@ export const HerdView: React.FC<HerdViewProps> = ({
                     <div className="flex items-center gap-2">
                       <button
                         type="button"
-                        onClick={() => openReschedule(a)}
+                        onClick={() => openQuickLog(a)}
                         className="flex-1 h-9 rounded-[10px] text-[13px] font-semibold press"
                         style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
                       >
-                        Reschedule
+                        {calf ? 'Quick Log / Remind' : 'Quick Log · AI'}
                       </button>
                       <button
                         type="button"
@@ -821,55 +1097,328 @@ export const HerdView: React.FC<HerdViewProps> = ({
       )}
 
       {/* ================================================================= */}
-      {/* SUB-TAB 4: CALVING CARE GUIDE                                     */}
+      {/* SUB-TAB 4: LIVE PREGNANCY, AI & CALVING DELIVERY WATCH            */}
       {/* ================================================================= */}
       {subTab === 'calving' && (
-        <div className="space-y-3">
-          <div className="s-hero p-5">
-            <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#FFFDF9]/60">
-              Care Protocol
-            </div>
-            <div className="font-serif-display text-[20px] font-semibold text-[#FFFDF9] mt-0.5">
-              Calving to Next Pregnancy
-            </div>
-            <div className="text-[12px] text-[#FFFDF9]/70 mt-1">
-              5-stage routine from delivery day through PD check
+        <div className="space-y-3.5">
+          {/* Live Calving Hero Strip */}
+          <div className="s-hero p-5 space-y-3">
+            <div className="flex items-start justify-between gap-2">
+              <div>
+                <div className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[#FFFDF9]/60">
+                  Semen / AI &amp; Delivery Watch
+                </div>
+                <div className="font-serif-display text-[21px] font-semibold text-[#FFFDF9] mt-0.5">
+                  {activeCalvingList.length > 0
+                    ? `${herdCounts.confirmedPregnant} Pregnant · ${herdCounts.waitingPd} PD Pending`
+                    : 'No Active Pregnancies Yet'}
+                </div>
+                <div className="text-[12px] text-[#FFFDF9]/72 mt-0.5">
+                  Buffalo auto-schedules +10 months · Cow +9 months from AI date
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setPickAiAnimalOpen(true)}
+                className="h-9 px-3 rounded-full text-[12px] font-semibold inline-flex items-center gap-1 shrink-0 press"
+                style={{ background: '#E5A32B', color: '#18241C' }}
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Log AI
+              </button>
             </div>
           </div>
 
-          {CALVING_STEPS.map((st, idx) => (
-            <div key={st.stage} className="s-card p-4 flex gap-3.5 items-start">
-              <span
-                className="w-7 h-7 rounded-full flex items-center justify-center text-[13px] font-semibold shrink-0"
-                style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
-              >
-                {idx + 1}
-              </span>
-              <div className="space-y-1">
-                <div className="text-[14px] font-semibold text-[var(--ink)]">{st.stage}</div>
-                <p className="text-[13px] text-[var(--ink-soft)] leading-relaxed">{st.detail}</p>
+          {/* Live Delivery Watch Cards */}
+          {activeCalvingList.length === 0 ? (
+            <div className="s-card p-5 text-center space-y-2.5">
+              <div className="text-[14px] font-semibold text-[var(--ink)]">
+                Track Semen / AI &amp; Expected Delivery Dates
               </div>
+              <p className="text-[12.5px] text-[var(--ink-soft)] leading-relaxed">
+                Log when a buffalo or cow receives Semen / AI. Once PD check passes, MS Farms tracks the 10-month
+                (buffalo) or 9-month (cow) delivery countdown automatically.
+              </p>
+              <button
+                type="button"
+                onClick={() => setPickAiAnimalOpen(true)}
+                className="h-10 px-4 rounded-[11px] text-[13px] font-semibold text-[#FFFDF9] inline-flex items-center gap-1.5 press"
+                style={{ background: 'var(--emerald)' }}
+              >
+                <Sparkles className="w-4 h-4" />
+                Log First Semen / AI
+              </button>
             </div>
-          ))}
+          ) : (
+            <div className="space-y-2.5">
+              {activeCalvingList.map(({ animal: a, breeding }) => {
+                const b = a.breeding!;
+                const stageIdx =
+                  breeding.effectiveStatus === 'waiting_pd'
+                    ? 0
+                    : breeding.effectiveStatus === 'pregnant'
+                      ? 1
+                      : 2;
+                const vetMsg = [
+                  `*${data.settings.farmName || 'MS Farms'} — Vet / Calving Update*`,
+                  `Animal: *${a.name} (${a.tag})* · ${a.type} (${a.breed})`,
+                  `Semen / AI Date: ${formatDateShort(b.aiDate)}`,
+                  `Status: ${breeding.badgeLabel}`,
+                  `Expected Calving: ${formatDateShort(b.expectedCalvingDate)}`
+                ].join('\n');
+
+                return (
+                  <div
+                    key={a.id}
+                    className="s-card p-4 space-y-3"
+                    style={{
+                      borderLeft: `3.5px solid ${
+                        breeding.effectiveStatus === 'near_calving'
+                          ? 'var(--clay)'
+                          : breeding.effectiveStatus === 'waiting_pd'
+                            ? 'var(--gold)'
+                            : 'var(--emerald)'
+                      }`
+                    }}
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-1.5 flex-wrap">
+                          <span className="text-[15px] font-semibold text-[var(--ink)]">{a.name}</span>
+                          <span
+                            className="px-2 py-0.5 rounded-full text-[11px] font-semibold"
+                            style={{ background: 'var(--canvas-deep)', color: 'var(--ink-soft)' }}
+                          >
+                            {a.tag}
+                          </span>
+                          <span className="text-[11px] text-[var(--ink-faint)]">{a.type}</span>
+                        </div>
+                        <div className="text-[12px] text-[var(--ink-soft)] mt-0.5">
+                          AI: <strong>{formatDateShort(b.aiDate)}</strong> · Due:{' '}
+                          <strong className="text-[var(--emerald)]">{formatDateShort(b.expectedCalvingDate)}</strong>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-1.5 shrink-0">
+                        <span
+                          className="px-2.5 py-1 rounded-full text-[11px] font-semibold"
+                          style={{
+                            background:
+                              breeding.effectiveStatus === 'near_calving'
+                                ? 'var(--clay-wash)'
+                                : breeding.effectiveStatus === 'waiting_pd'
+                                  ? 'var(--gold-wash)'
+                                  : 'var(--emerald-wash)',
+                            color:
+                              breeding.effectiveStatus === 'near_calving'
+                                ? 'var(--clay)'
+                                : breeding.effectiveStatus === 'waiting_pd'
+                                  ? 'var(--gold-deep)'
+                                  : 'var(--emerald)'
+                          }}
+                        >
+                          {breeding.badgeLabel}
+                        </span>
+                        <a
+                          href={buildWhatsAppUrl('', vetMsg)}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="w-7 h-7 rounded-full flex items-center justify-center press"
+                          style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                          title="Share calving details on WhatsApp"
+                          aria-label={`Share ${a.name} calving details`}
+                        >
+                          <MessageCircle className="w-3.5 h-3.5" />
+                        </a>
+                      </div>
+                    </div>
+
+                    {/* 3-Stage Progress Bar (Waiting PD -> Pregnant -> Near Calving) */}
+                    <div className="grid grid-cols-3 gap-1.5 text-[10.5px] font-semibold">
+                      {['1. PD Check', '2. Pregnant', '3. Calving'].map((lbl, idx) => (
+                        <div key={lbl} className="space-y-1">
+                          <div
+                            className="h-1.5 rounded-full"
+                            style={{
+                              background:
+                                idx <= stageIdx
+                                  ? stageIdx === 2
+                                    ? 'var(--clay)'
+                                    : stageIdx === 0
+                                      ? 'var(--gold)'
+                                      : 'var(--emerald)'
+                                  : 'var(--canvas-deep)'
+                            }}
+                          />
+                          <div
+                            className="truncate"
+                            style={{ color: idx <= stageIdx ? 'var(--ink)' : 'var(--ink-faint)' }}
+                          >
+                            {lbl}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+
+                    {b.notes && (
+                      <div
+                        className="text-[11.5px] px-3 py-1.5 rounded-[10px] text-[var(--ink-soft)]"
+                        style={{ background: 'var(--canvas)' }}
+                      >
+                        {b.notes}
+                      </div>
+                    )}
+
+                    {/* Contextual 1-Tap Actions */}
+                    {breeding.effectiveStatus === 'waiting_pd' ? (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onUpdateBreeding(
+                              a.id,
+                              { ...b, pdStatus: 'pregnant' },
+                              `PD Passed! ${a.name} added to Delivery Watch`
+                            )
+                          }
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1 press"
+                          style={{ background: 'var(--emerald)' }}
+                        >
+                          <Check className="w-3.5 h-3.5" />
+                          PD Passed (Pregnant)
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openQuickLog(a, 'ai')}
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                          style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                        >
+                          Repeat / Edit AI
+                        </button>
+                      </div>
+                    ) : (
+                      <div className="grid grid-cols-2 gap-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            onUpdateBreeding(
+                              a.id,
+                              { ...b, pdStatus: 'delivered', deliveredDate: refDate },
+                              `${a.name} delivered! Add the newborn calf now`
+                            );
+                            openAddAnimalModal('Calf', {
+                              motherTag: `${a.name} (${a.tag})`,
+                              birthDate: refDate,
+                              nextDue: addDaysISO(refDate, 14)
+                            });
+                          }}
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+                          style={{ background: 'var(--emerald)' }}
+                        >
+                          <Baby className="w-3.5 h-3.5" />
+                          Delivered · + Calf
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => openQuickLog(a, 'ai')}
+                          className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                          style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
+                        >
+                          Edit AI / Date
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* Collapsible 5-Stage Calving Care Protocol */}
+          <div className="s-card overflow-hidden">
+            <button
+              type="button"
+              onClick={() => setCareGuideOpen((v) => !v)}
+              className="w-full px-4 py-3.5 flex items-center justify-between gap-2 text-left"
+            >
+              <div>
+                <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                  Calving-to-AI Care Guide (5 Stages)
+                </div>
+                <div className="text-[11.5px] text-[var(--ink-soft)]">
+                  Calcium gel, liver tonic, mineral mix &amp; 60-day PD checklist
+                </div>
+              </div>
+              <ChevronDown
+                className="w-4 h-4 text-[var(--ink-soft)] shrink-0 transition-transform duration-200"
+                style={{ transform: careGuideOpen || activeCalvingList.length === 0 ? 'rotate(180deg)' : 'rotate(0deg)' }}
+              />
+            </button>
+
+            {(careGuideOpen || activeCalvingList.length === 0) && (
+              <div className="px-4 pb-4 space-y-2.5 border-t border-[var(--hairline)] pt-3">
+                {CALVING_STEPS.map((st, idx) => (
+                  <div key={st.stage} className="flex gap-3 items-start">
+                    <span
+                      className="w-6 h-6 rounded-full flex items-center justify-center text-[12px] font-semibold shrink-0 mt-0.5"
+                      style={{ background: 'var(--emerald-wash)', color: 'var(--emerald)' }}
+                    >
+                      {idx + 1}
+                    </span>
+                    <div className="space-y-0.5">
+                      <div className="text-[13px] font-semibold text-[var(--ink)]">{st.stage}</div>
+                      <p className="text-[12px] text-[var(--ink-soft)] leading-relaxed">{st.detail}</p>
+                    </div>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
       )}
 
       {/* ================================================================= */}
-      {/* PORTAL MODAL 1: EASY RESCHEDULE & REMINDER                        */}
+      {/* PORTAL MODAL 1: UNIFIED QUICK LOG (DEWORM / VACCINE / SEMEN AI)   */}
       {/* ================================================================= */}
       <ModalSheet
         open={Boolean(rescheduleAnimal)}
         onClose={() => setRescheduleAnimalId(null)}
-        title="Reschedule & Reminder"
+        title="Quick Health & AI Log"
         subtitle={
           rescheduleAnimal
             ? `${rescheduleAnimal.tag} · ${rescheduleAnimal.name} (${
-                isCalfOn(rescheduleAnimal) ? 'Calf' : rescheduleAnimal.type
+                isCalfOn(rescheduleAnimal, refDate) ? 'Calf' : rescheduleAnimal.type
               })`
             : ''
         }
         footer={
-          rescheduleAnimal && (
+          rescheduleAnimal &&
+          (quickLogTab === 'ai' ? (
+            <div className="space-y-2">
+              <button
+                type="submit"
+                form="breeding-ai-form"
+                className="w-full h-11 rounded-[12px] text-[14px] font-semibold text-[#FFFDF9] inline-flex items-center justify-center gap-1.5 press"
+                style={{ background: 'var(--emerald)' }}
+              >
+                <HeartPulse className="w-4 h-4" />
+                {aiPdConfirmed ? 'Save Pregnant → Delivery Watch' : 'Save Semen / AI Record'}
+              </button>
+              {rescheduleAnimal.breeding && rescheduleAnimal.breeding.pdStatus !== 'delivered' && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    onUpdateBreeding(rescheduleAnimal.id, null, `Cleared AI / Pregnancy for ${rescheduleAnimal.name}`);
+                    setRescheduleAnimalId(null);
+                  }}
+                  className="w-full h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                  style={{ background: 'var(--clay-wash)', color: 'var(--clay)' }}
+                >
+                  Clear / Reset AI Record
+                </button>
+              )}
+            </div>
+          ) : (
             <div className="space-y-2">
               <button
                 type="button"
@@ -880,16 +1429,17 @@ export const HerdView: React.FC<HerdViewProps> = ({
                   const protoDef = PROTOCOL_DEFAULTS.find(
                     (p) => p.protocol.toLowerCase() === resProtocol.toLowerCase()
                   );
-                  const isCalf = isCalfOn(rescheduleAnimal);
+                  const isCalf = isCalfOn(rescheduleAnimal, resDoneDate);
                   const fallbackAdult = existingSch?.adultIntervalMonths ?? protoDef?.adultIntervalMonths ?? 3;
                   const fallbackCalf = existingSch?.calfIntervalMonths ?? protoDef?.calfIntervalMonths ?? 1;
                   onLogBatchSchedule({
                     animalIds: [rescheduleAnimal.id],
                     protocol: resProtocol,
-                    doneDate: todayISO(),
+                    doneDate: resDoneDate,
                     adultIntervalMonths: isCalf ? fallbackAdult : resIntervalM,
                     calfIntervalMonths: isCalf ? resIntervalM : fallbackCalf,
-                    medicineId: resMedId || undefined
+                    medicineId: resMedId || undefined,
+                    reminderEnabled: resReminderOn
                   });
                   setRescheduleAnimalId(null);
                 }}
@@ -897,120 +1447,341 @@ export const HerdView: React.FC<HerdViewProps> = ({
                 style={{ background: 'var(--emerald)' }}
               >
                 <Check className="w-4 h-4" />
-                Done Today → Next {formatDateShort(addMonthsISO(todayISO(), resIntervalM))}
+                Save Done → Next {formatDateShort(addMonthsISO(resDoneDate, resIntervalM))}
               </button>
               <button
                 type="submit"
                 form="reschedule-form"
-                className="w-full h-10 rounded-[12px] text-[14px] font-semibold press"
+                className="w-full h-10 rounded-[12px] text-[13.5px] font-semibold press"
                 style={{ background: 'var(--canvas-deep)', color: 'var(--ink)' }}
               >
-                Save Reminder Date Only
+                Update Reminder Date Only
               </button>
             </div>
-          )
+          ))
         }
       >
         {rescheduleAnimal && (
-          <form id="reschedule-form" onSubmit={handleSaveReschedule} className="space-y-4">
-            <div>
-              <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block mb-2">
-                Schedule Type
-              </label>
-              <div className="flex flex-wrap gap-2">
-                {PROTOCOL_DEFAULTS.map((p) => {
-                  const active = resProtocol === p.protocol;
-                  return (
-                    <button
-                      type="button"
-                      key={p.protocol}
-                      onClick={() => switchRescheduleProtocol(rescheduleAnimal, p.protocol)}
-                      className="h-9 px-3.5 rounded-full text-[13px] font-semibold press"
-                      style={{
-                        background: active ? 'var(--ink)' : 'var(--porcelain)',
-                        color: active ? 'var(--porcelain)' : 'var(--ink-soft)',
-                        border: active ? '1px solid var(--ink)' : '1px solid var(--hairline)'
-                      }}
-                    >
-                      {p.protocol}
-                    </button>
-                  );
-                })}
-              </div>
+          <div className="space-y-4">
+            {/* 3 Crystal-Clear Quick Log Mode Pills (Semen/AI hidden for Calves) */}
+            <div
+              className={`grid gap-2 ${isCalfOn(rescheduleAnimal, refDate) ? 'grid-cols-2' : 'grid-cols-3'}`}
+            >
+              {(
+                [
+                  { id: 'deworm', label: 'Deworming' },
+                  { id: 'vaccine', label: 'Vaccination' },
+                  ...(!isCalfOn(rescheduleAnimal, refDate) ? [{ id: 'ai' as const, label: 'Semen / AI' }] : [])
+                ] as Array<{ id: 'deworm' | 'vaccine' | 'ai'; label: string }>
+              ).map((tabOpt) => {
+                const on = quickLogTab === tabOpt.id;
+                return (
+                  <button
+                    key={tabOpt.id}
+                    type="button"
+                    onClick={() => {
+                      setQuickLogTab(tabOpt.id);
+                      if (tabOpt.id === 'deworm') switchRescheduleProtocol(rescheduleAnimal, 'Deworming');
+                      if (tabOpt.id === 'vaccine') {
+                        const existingVac = (rescheduleAnimal.schedules || []).find(
+                          (s) => !/deworm/i.test(s.protocol)
+                        );
+                        switchRescheduleProtocol(rescheduleAnimal, existingVac?.protocol || 'FMD Booster');
+                      }
+                    }}
+                    className="h-10 rounded-[12px] text-[13px] font-semibold press"
+                    style={{
+                      background: on ? 'var(--ink)' : 'var(--porcelain)',
+                      color: on ? '#FFFDF9' : 'var(--ink-soft)',
+                      border: on ? '1px solid var(--ink)' : '1px solid var(--hairline)'
+                    }}
+                  >
+                    {tabOpt.label}
+                  </button>
+                );
+              })}
             </div>
 
-            <div>
-              <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block mb-2">
-                Repeat Every (Calendar Months)
-              </label>
-              <div className="grid grid-cols-5 gap-2">
-                {[1, 2, 3, 6, 12].map((m) => {
-                  const active = resIntervalM === m;
-                  return (
-                    <button
-                      type="button"
-                      key={m}
-                      onClick={() => {
-                        setResIntervalM(m);
-                        setResNextDate(addMonthsISO(todayISO(), m));
-                      }}
-                      className="h-10 rounded-[12px] text-[14px] font-semibold press"
-                      style={{
-                        background: active ? 'var(--emerald)' : 'var(--porcelain)',
-                        color: active ? '#FFFDF9' : 'var(--ink)',
-                        border: active ? '1px solid var(--emerald)' : '1px solid var(--hairline)'
-                      }}
-                    >
-                      {m}m
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
-                Next Reminder Date
-              </label>
-              <input
-                type="date"
-                required
-                value={resNextDate}
-                onChange={(e) => setResNextDate(e.target.value)}
-                className="ms-input"
-              />
-            </div>
-
-            <div>
-              <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
-                Medicine &amp; Dose
-              </label>
-              <select
-                value={resMedId}
-                onChange={(e) => setResMedId(e.target.value)}
-                className="ms-input"
-              >
-                <option value="">Optional: Select from Medicine Kit</option>
-                {data.medicines.map((m) => (
-                  <option key={m.id} value={m.id}>
-                    {m.name} ({formatMedicineForm(m.form)})
-                  </option>
-                ))}
-              </select>
-              {resMed && (
-                <div className="mt-2 s-tint-gold px-3.5 py-2.5 text-[13px] flex items-center justify-between gap-2">
-                  <span className="inline-flex items-center gap-1.5 font-medium text-[var(--gold-deep)]">
-                    <Pill className="w-4 h-4" />
-                    {isCalfOn(rescheduleAnimal) ? 'Calf Dose' : 'Adult Dose'}
-                  </span>
-                  <strong className="text-[var(--ink)]">
-                    {isCalfOn(rescheduleAnimal) ? resMed.calfDose : resMed.adultDose}
-                  </strong>
+            {quickLogTab === 'ai' ? (
+              <form id="breeding-ai-form" onSubmit={handleSaveBreeding} className="space-y-3.5">
+                <div className="s-tint-emerald p-3.5 text-[12.5px] leading-relaxed text-[var(--ink)]">
+                  <strong className="text-[var(--emerald)]">
+                    {rescheduleAnimal.type === 'Cow' ? '9-Month Cow' : '10-Month Buffalo'} Delivery Watch:
+                  </strong>{' '}
+                  Log the Semen / AI date. When pregnancy is confirmed (PD check), expected calving date is tracked
+                  automatically in the <strong>Calving</strong> tab.
                 </div>
-              )}
-            </div>
-          </form>
+
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                    Semen / AI Date Done
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={aiDate}
+                    onChange={(e) => {
+                      const nextAi = e.target.value;
+                      setAiDate(nextAi);
+                      if (nextAi) setAiExpectedDate(getExpectedCalvingDate(nextAi, rescheduleAnimal.type));
+                    }}
+                    className="ms-input"
+                  />
+                </div>
+
+                {/* PD Confirmed Toggle */}
+                <label className="s-card p-3.5 flex items-center justify-between gap-3 cursor-pointer">
+                  <div>
+                    <div className="text-[13.5px] font-semibold text-[var(--ink)]">
+                      Pregnancy Confirmed (PD Passed)?
+                    </div>
+                    <div className="text-[11.5px] text-[var(--ink-soft)]">
+                      {aiPdConfirmed
+                        ? `Added to Calving Watch · Due ${formatDateShort(aiExpectedDate)}`
+                        : `We'll remind you for 60-day PD check on ${formatDateShort(addMonthsISO(aiDate, 2))}`}
+                    </div>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={aiPdConfirmed}
+                    onChange={(e) => setAiPdConfirmed(e.target.checked)}
+                    className="w-5 h-5 accent-[#1F7A52] shrink-0"
+                  />
+                </label>
+
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                    Expected Delivery Date (+{getGestationMonths(rescheduleAnimal.type)} months)
+                  </label>
+                  <input
+                    type="date"
+                    required
+                    value={aiExpectedDate}
+                    onChange={(e) => setAiExpectedDate(e.target.value)}
+                    className="ms-input font-semibold"
+                  />
+                </div>
+
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                    Notes (Optional — Bull ID / Vet Name)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={280}
+                    value={aiNotes}
+                    onChange={(e) => setAiNotes(e.target.value)}
+                    placeholder="e.g. Murrah Bull #44 · Dr. Rao"
+                    className="ms-input"
+                  />
+                </div>
+              </form>
+            ) : (
+              <form id="reschedule-form" onSubmit={handleSaveReschedule} className="space-y-4">
+                {quickLogTab === 'vaccine' && (
+                  <div>
+                    <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block mb-2">
+                      Vaccine Type
+                    </label>
+                    <div className="flex flex-wrap gap-2">
+                      {PROTOCOL_DEFAULTS.filter((p) => !/deworm/i.test(p.protocol)).map((p) => {
+                        const active = resProtocol === p.protocol;
+                        return (
+                          <button
+                            type="button"
+                            key={p.protocol}
+                            onClick={() => switchRescheduleProtocol(rescheduleAnimal, p.protocol)}
+                            className="h-9 px-3.5 rounded-full text-[13px] font-semibold press"
+                            style={{
+                              background: active ? 'var(--ink)' : 'var(--porcelain)',
+                              color: active ? 'var(--porcelain)' : 'var(--ink-soft)',
+                              border: active ? '1px solid var(--ink)' : '1px solid var(--hairline)'
+                            }}
+                          >
+                            {p.protocol}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
+                )}
+
+                <div className="grid grid-cols-2 gap-2.5">
+                  <div>
+                    <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">Date Done</label>
+                    <input
+                      type="date"
+                      required
+                      value={resDoneDate}
+                      onChange={(e) => {
+                        const d = e.target.value;
+                        setResDoneDate(d);
+                        if (d) setResNextDate(addMonthsISO(d, resIntervalM));
+                      }}
+                      className="ms-input"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">Next Due</label>
+                    <input
+                      type="date"
+                      required
+                      value={resNextDate}
+                      onChange={(e) => setResNextDate(e.target.value)}
+                      className="ms-input"
+                    />
+                  </div>
+                </div>
+
+                <div>
+                  <label className="text-[11px] font-semibold uppercase tracking-[0.06em] text-[var(--ink-faint)] block mb-2">
+                    Schedule Interval
+                  </label>
+                  <div className="grid grid-cols-5 gap-1.5">
+                    {[
+                      { m: 1, lbl: '1m', sub: '30d' },
+                      { m: 2, lbl: '2m', sub: '60d' },
+                      { m: 3, lbl: '3m', sub: '90d' },
+                      { m: 4, lbl: '4m', sub: '120d' },
+                      { m: 6, lbl: '6m', sub: '180d' }
+                    ].map((opt) => {
+                      const active = resIntervalM === opt.m;
+                      return (
+                        <button
+                          type="button"
+                          key={opt.m}
+                          onClick={() => {
+                            setResIntervalM(opt.m);
+                            setResNextDate(addMonthsISO(resDoneDate, opt.m));
+                          }}
+                          className="py-2 rounded-[11px] text-center press"
+                          style={{
+                            background: active ? 'var(--emerald)' : 'var(--porcelain)',
+                            color: active ? '#FFFDF9' : 'var(--ink)',
+                            border: active ? '1px solid var(--emerald)' : '1px solid var(--hairline)'
+                          }}
+                        >
+                          <div className="text-[13px] font-bold leading-tight">{opt.lbl}</div>
+                          <div className="text-[10px] opacity-75">{opt.sub}</div>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+
+                {/* Per-Animal Reminder On / Off */}
+                <label className="s-card px-3.5 py-2.5 flex items-center justify-between gap-2 cursor-pointer">
+                  <div className="flex items-center gap-2">
+                    {resReminderOn ? (
+                      <Bell className="w-4 h-4 text-[var(--emerald)]" />
+                    ) : (
+                      <BellOff className="w-4 h-4 text-[var(--ink-faint)]" />
+                    )}
+                    <span className="text-[13px] font-semibold text-[var(--ink)]">
+                      Reminder Alert ({resReminderOn ? 'On' : 'Off'})
+                    </span>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={resReminderOn}
+                    onChange={(e) => setResReminderOn(e.target.checked)}
+                    className="w-4 h-4 accent-[#1F7A52]"
+                  />
+                </label>
+
+                <div>
+                  <label className="text-[12px] font-semibold text-[var(--ink-soft)] block mb-1">
+                    Medicine &amp; Dose
+                  </label>
+                  <select
+                    value={resMedId}
+                    onChange={(e) => setResMedId(e.target.value)}
+                    className="ms-input"
+                  >
+                    <option value="">Optional: Select from Medicine Kit</option>
+                    {data.medicines.map((m) => (
+                      <option key={m.id} value={m.id}>
+                        {m.name} ({formatMedicineForm(m.form)})
+                      </option>
+                    ))}
+                  </select>
+
+                  {/* Pregnancy-Safe Deworming Guardrail */}
+                  {getBreedingSummary(rescheduleAnimal, refDate).active && resMedId === 'med-deworm' && (
+                    <div className="mt-2 s-tint-clay px-3 py-2 text-[12px] flex items-start gap-2 text-[var(--clay)]">
+                      <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                      <span>
+                        <strong>Pregnancy Safety:</strong> Avoid Albomar (Albendazole) during early pregnancy — switch
+                        to <strong>Fentas (Fenbendazole)</strong>.
+                      </span>
+                    </div>
+                  )}
+
+                  {resMed && (
+                    <div className="mt-2 s-tint-gold px-3.5 py-2.5 text-[13px] flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--gold-deep)]">
+                        <Pill className="w-4 h-4" />
+                        {isCalfOn(rescheduleAnimal, refDate) ? 'Calf Dose' : 'Adult Dose'}
+                      </span>
+                      <strong className="text-[var(--ink)]">
+                        {isCalfOn(rescheduleAnimal, refDate) ? resMed.calfDose : resMed.adultDose}
+                      </strong>
+                    </div>
+                  )}
+                </div>
+              </form>
+            )}
+          </div>
         )}
+      </ModalSheet>
+
+      {/* Quick Adult Animal Picker when tapping "+ Log AI" from Calving Tab */}
+      <ModalSheet
+        open={pickAiAnimalOpen}
+        onClose={() => setPickAiAnimalOpen(false)}
+        title="Select Buffalo / Cow for Semen / AI"
+        subtitle="Pick an adult animal to log AI date & 10-month / 9-month delivery watch"
+      >
+        <div className="space-y-2">
+          {adultAnimals.length === 0 ? (
+            <div className="s-card p-5 text-center text-[13px] text-[var(--ink-soft)]">
+              Add an adult Buffalo or Cow first.
+            </div>
+          ) : (
+            adultAnimals.map((a) => {
+              const b = getBreedingSummary(a, refDate);
+              return (
+                <button
+                  key={a.id}
+                  type="button"
+                  onClick={() => {
+                    setPickAiAnimalOpen(false);
+                    openQuickLog(a, 'ai');
+                  }}
+                  className="w-full s-card p-3.5 flex items-center justify-between gap-2 text-left press-card"
+                >
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-[var(--ink)] truncate">
+                      {a.name} <span className="text-[12px] text-[var(--ink-faint)]">({a.tag})</span>
+                    </div>
+                    <div className="text-[12px] text-[var(--ink-soft)]">
+                      {a.type} · {a.breed}
+                    </div>
+                  </div>
+                  <span
+                    className="px-2.5 py-1 rounded-full text-[11px] font-semibold shrink-0"
+                    style={{
+                      background: b.active ? 'var(--emerald-wash)' : 'var(--canvas-deep)',
+                      color: b.active ? 'var(--emerald)' : 'var(--ink)'
+                    }}
+                  >
+                    {b.active ? b.badgeLabel : 'Log AI →'}
+                  </span>
+                </button>
+              );
+            })
+          )}
+        </div>
       </ModalSheet>
 
       {/* ================================================================= */}
@@ -1225,13 +1996,34 @@ export const HerdView: React.FC<HerdViewProps> = ({
       </ModalSheet>
 
       {/* ================================================================= */}
-      {/* PORTAL MODAL 3: ADD CATTLE / CALF                                 */}
+      {/* PORTAL MODAL 3: ADD / EDIT / DELETE CATTLE OR CALF                */}
       {/* ================================================================= */}
       <ModalSheet
         open={addOpen}
-        onClose={() => setAddOpen(false)}
-        title={`Add ${type === 'Calf' ? 'Calf' : 'Cattle'}`}
-        subtitle="Deworming reminder is set automatically"
+        onClose={() => {
+          setAddOpen(false);
+          setEditingAnimalId(null);
+          setConfirmDeleteAnimal(false);
+        }}
+        title={editingAnimalId ? `Edit ${name || 'Animal'}` : `Add ${type === 'Calf' ? 'Calf' : 'Cattle'}`}
+        subtitle={editingAnimalId ? 'Update animal profile or remove from herd' : 'Deworming reminder is set automatically'}
+        headerRight={
+          editingAnimalId ? (
+            <button
+              type="button"
+              onClick={() => setConfirmDeleteAnimal((v) => !v)}
+              className="w-9 h-9 rounded-full flex items-center justify-center press"
+              style={{
+                background: confirmDeleteAnimal ? 'var(--clay)' : 'var(--clay-wash)',
+                color: confirmDeleteAnimal ? '#FFFDF9' : 'var(--clay)'
+              }}
+              aria-label="Delete animal"
+              title="Remove animal from herd"
+            >
+              <Trash2 className="w-4 h-4" />
+            </button>
+          ) : null
+        }
         footer={
           <button
             type="submit"
@@ -1239,11 +2031,45 @@ export const HerdView: React.FC<HerdViewProps> = ({
             className="w-full h-11 rounded-[12px] text-[15px] font-semibold text-[#FFFDF9] press"
             style={{ background: 'var(--emerald)' }}
           >
-            Save to Herd
+            {editingAnimalId ? 'Save Changes' : 'Save to Herd'}
           </button>
         }
       >
         <form id="add-animal-form" onSubmit={handleSaveAnimal} className="space-y-3.5">
+          {editingAnimalId && confirmDeleteAnimal && (
+            <div
+              className="rounded-[12px] p-3.5 space-y-2.5 anim-in"
+              style={{ background: 'var(--clay-wash)', border: '1px solid rgba(180,68,46,0.25)' }}
+            >
+              <div className="text-[12.5px] font-semibold text-[var(--clay)]">
+                Remove {name} ({tag}) from your herd? You can restore it with 1-tap Undo.
+              </div>
+              <div className="grid grid-cols-2 gap-2">
+                <button
+                  type="button"
+                  onClick={() => {
+                    onDeleteAnimal(editingAnimalId);
+                    setAddOpen(false);
+                    setEditingAnimalId(null);
+                    setConfirmDeleteAnimal(false);
+                  }}
+                  className="h-9 rounded-[10px] text-[12.5px] font-semibold text-[#FFFDF9] press"
+                  style={{ background: 'var(--clay)' }}
+                >
+                  Confirm Delete
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setConfirmDeleteAnimal(false)}
+                  className="h-9 rounded-[10px] text-[12.5px] font-semibold press"
+                  style={{ background: 'var(--porcelain)', color: 'var(--ink)' }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+
           <div className="grid grid-cols-3 gap-2">
             {(['Buffalo', 'Cow', 'Calf'] as AnimalType[]).map((t) => {
               const on = type === t;
@@ -1253,7 +2079,11 @@ export const HerdView: React.FC<HerdViewProps> = ({
                   key={t}
                   onClick={() => {
                     setType(t);
-                    setNextDue(addMonthsISO(todayISO(), t === 'Calf' ? 1 : 3));
+                    if (!editingAnimalId) {
+                      setNextDue(addMonthsISO(refDate, t === 'Calf' ? 1 : 3));
+                      setBreed(t === 'Calf' ? 'Buffalo Calf' : t === 'Cow' ? 'Gir / Cross' : 'Murrah');
+                      setDailyYieldL(t === 'Calf' ? '0' : '6.0');
+                    }
                   }}
                   className="h-10 rounded-[12px] text-[13px] font-semibold press"
                   style={{
@@ -1310,7 +2140,7 @@ export const HerdView: React.FC<HerdViewProps> = ({
                 <input
                   type="number"
                   inputMode="decimal"
-                  step="0.5"
+                  step="any"
                   value={dailyYieldL}
                   onChange={(e) => setDailyYieldL(e.target.value)}
                   className="ms-input tabular"

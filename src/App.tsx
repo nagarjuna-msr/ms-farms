@@ -564,12 +564,20 @@ export default function App() {
           {tab === 'herd' && (
             <HerdView
               data={store.data}
+              activeDate={store.activeDate}
               initialSubTab={herdInitialSubTab}
               onSubTabHandled={() => setHerdInitialSubTab(undefined)}
               onLogVaccine={store.logVaccine}
               onLogBatchSchedule={store.logBatchSchedule}
               onRescheduleAnimal={store.rescheduleAnimalProtocol}
               onAddAnimal={store.addAnimal}
+              onUpdateAnimal={store.updateAnimal}
+              onDeleteAnimal={store.deleteAnimal}
+              onUpdateBreeding={store.updateAnimalBreeding}
+              onUpdateAlertLeadDays={(days) => {
+                store.updateSettings({ alertLeadDays: days });
+                store.showToast(`Reminder alert window set to ${days} days before due date`);
+              }}
               onAddMedicine={store.addMedicine}
               onUpdateMedicine={store.updateMedicine}
               onDeleteMedicine={store.deleteMedicine}
